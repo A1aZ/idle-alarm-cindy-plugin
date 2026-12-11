@@ -150,7 +150,7 @@
       const category = classify(status, activity);
       const remote = remoteDeviceId(id) !== null;
       if (remote) {
-        if (category) this.remoteKnown.set(id, this.wallNow());
+        if (category) this.remoteKnown.set(id, { confirmedAtMs: this.wallNow(), lookupFailed: false });
         else this.remoteKnown.delete(id);
       }
       if (!category) this.sessions.delete(id);
@@ -228,7 +228,14 @@
       const known = new Map();
       const found = new Map();
       const offline = new Set();
-      for (const id of this.remoteKnown.keys()) {
+      const deferred = new Set();
+      const startedAtMs = this.wallNow();
+      for (const [id, entry] of this.remoteKnown) {
+        if (startedAtMs - entry.confirmedAtMs >= REMOTE_KNOWN_TTL) {
+          this.remoteKnown.delete(id);
+          this.sessions.delete(id);
+          continue;
+        }
         const deviceId = remoteDeviceId(id);
         if (!known.has(deviceId)) known.set(deviceId, []);
         known.get(deviceId).push(id);
@@ -241,7 +248,7 @@
       try {
         const result = await this.host('list_sessions', {
           ...listArgs, device: 'all', limit: REMOTE_PAGE_SIZE,
-          from: new Date(this.wallNow() - REMOTE_WINDOW).toISOString(),
+          from: new Date(startedAtMs - REMOTE_WINDOW).toISOString(),
         }, 15_000);
         summary.discoveryError = result.discoveryError ?? null;
         summary.partial = result.partial === true || Boolean(summary.discoveryError);
@@ -264,7 +271,7 @@
             continue;
           }
           if (group.hasMore) summary.limitedDevices++;
-          const result = await this.probeRemoteDevice(flight, group, known.get(deviceId) ?? [], found);
+          const result = await this.probeRemoteDevice(flight, group, known.get(deviceId) ?? [], found, deferred);
           if (result === 'offline') offline.add(deviceId);
           if (result === 'checked' || result === 'partial') summary.checkedDevices++;
           else summary.unavailableDevices++;
@@ -277,13 +284,17 @@
         if (!flight.fence.has(id)) this.applyRuntime(id, runtime);
       }
       const now = this.wallNow();
-      for (const [id, confirmedAtMs] of this.remoteKnown) {
+      for (const [id, entry] of this.remoteKnown) {
         if (flight.fence.has(id)) continue;
         const deviceOffline = offline.has(remoteDeviceId(id));
         if (found.has(id) && !deviceOffline) continue;
-        const unconfirmedFor = now - confirmedAtMs;
-        if (unconfirmedFor >= REMOTE_KNOWN_TTL) this.remoteKnown.delete(id);
-        if (deviceOffline || unconfirmedFor >= REMOTE_BUSY_GRACE) this.sessions.delete(id);
+        if (!deferred.has(id)) entry.lookupFailed = true;
+        const unconfirmedFor = now - entry.confirmedAtMs;
+        const expired = unconfirmedFor >= REMOTE_KNOWN_TTL;
+        if (expired) this.remoteKnown.delete(id);
+        if (deviceOffline || expired || (entry.lookupFailed && unconfirmedFor >= REMOTE_BUSY_GRACE)) {
+          this.sessions.delete(id);
+        }
       }
       const devices = new Set([...known.keys(), ...groups.map(group => group.deviceId)]);
       for (const id of this.remoteNextProbe.keys()) {
@@ -292,7 +303,7 @@
       this.remoteDiscovery = summary;
     }
 
-    async probeRemoteDevice(flight, group, known, found) {
+    async probeRemoteDevice(flight, group, known, found, deferred) {
       const deviceId = group.deviceId;
       const ids = new Set(known);
       for (const row of group.sessions.slice(0, REMOTE_PAGE_SIZE)) {
@@ -305,6 +316,20 @@
       const cursor = this.remoteNextProbe.get(deviceId);
       const start = cursor === undefined ? 0 : Math.max(0, ordered.findIndex(id => id >= cursor));
       const pending = [...ordered.slice(start), ...ordered.slice(0, start)];
+      // Reserve at most one early probe for a busy task whose grace could expire before the next pass.
+      // A full runtime timeout still fits for the regular rotation after that probe.
+      let oldestDueAtMs = this.wallNow() - (REMOTE_BUSY_GRACE - REMOTE_INTERVAL - REMOTE_DEVICE_BUDGET);
+      let priority;
+      for (const id of known) {
+        if (!this.sessions.has(id) || flight.fence.has(id)) continue;
+        const confirmedAtMs = this.remoteKnown.get(id).confirmedAtMs;
+        if (confirmedAtMs <= oldestDueAtMs) {
+          oldestDueAtMs = confirmedAtMs;
+          priority = id;
+        }
+      }
+      const priorityIndex = pending.indexOf(priority);
+      if (priorityIndex > 0) pending.unshift(...pending.splice(priorityIndex, 1));
       const deadline = this.now() + REMOTE_DEVICE_BUDGET;
       let result = 'checked';
       for (const [index, id] of pending.entries()) {
@@ -312,6 +337,7 @@
         if (flight.fence.has(id)) continue;
         if (deadline - this.now() < RUNTIME_TIMEOUT) {
           this.remoteNextProbe.set(deviceId, id);
+          for (const postponed of pending.slice(index)) deferred.add(postponed);
           return 'partial';
         }
         this.remoteNextProbe.set(deviceId, pending[(index + 1) % pending.length]);

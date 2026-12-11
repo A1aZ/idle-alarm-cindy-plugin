@@ -1,7 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import reconcileModule from '../plugin/lib/reconciler.js';
+import stateModule from '../plugin/lib/state-machine.js';
 const { Reconciler, listArgs, unwrapHost } = reconcileModule;
+const { AlarmState } = stateModule;
 
 function fakeClock() {
   let now = 10_000, next = 0;
@@ -257,6 +259,36 @@ for (const elapsed of [120_000, 48 * 60 * 60 * 1000]) {
   });
 }
 
+test('an online device with an empty recent page receives no runtime probe for a 48-hour-old cache entry', async () => {
+  const clock = fakeClock();
+  const probes = [];
+  let recent = [];
+  const reconciler = new Reconciler({ ...clock, changed() {}, call(tool, args) {
+    if (tool === 'list_sessions') return grouped(group('peer', recent));
+    probes.push(args.session_id);
+    return runtime('running');
+  } });
+  reconciler.onEvent(event(1, 'peer::old', 'running'));
+  reconciler.configure('all-devices', true);
+  await clock.flush();
+  assert.equal(reconciler.sessions.get('peer::old').category, 'running');
+  assert.deepEqual(probes, ['peer::old']);
+  probes.length = 0;
+  reconciler.configure('all-devices', false);
+  clock.elapseWall(48 * 60 * 60 * 1000);
+  await clock.advance(3000);
+  reconciler.configure('all-devices', true);
+  await clock.flush();
+  assert.equal(reconciler.remoteDiscovery.checkedDevices, 1);
+  assert.equal(probes.length, 0);
+  assert.equal(reconciler.sessions.has('peer::old'), false);
+  recent = ['old'];
+  await clock.advance(25_000);
+  assert.deepEqual(probes, ['peer::old']);
+  assert.equal(reconciler.sessions.get('peer::old').category, 'running');
+  reconciler.dispose();
+});
+
 test('ordinary task errors leave other candidates reachable and a device budget rotates stalled lookups', async () => {
   const clock = fakeClock();
   const probes = [];
@@ -308,6 +340,64 @@ test('a healthy 4.2-second task gets the full next probe after two 4-second look
   assert.ok(probes.filter(id => id === known).length >= 3);
   assert.ok(counts.length > 4 && counts.every(Boolean), 'the known running count never drops');
   assert.equal(reconciler.sessions.get(known).category, 'running');
+  reconciler.dispose();
+});
+
+test('eight slow candidates keep the alarm dark for 260 seconds and still rotate through unknown tasks', async () => {
+  const clock = fakeClock();
+  const machine = new AlarmState();
+  const candidates = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
+  const probes = [];
+  const alarmSamples = [];
+  const update = () => {
+    machine.booting = reconciler.booting || reconciler.remoteChecking;
+    machine.uncertain = reconciler.uncertain;
+    alarmSamples.push(machine.update(reconciler.sessions, clock.wallNow()).overlay.active);
+  };
+  const reconciler = new Reconciler({ ...clock, changed: update, call(tool, args) {
+    if (tool === 'list_sessions') return args.device === 'local' ? listed([]) : grouped(group('peer', candidates));
+    const id = args.session_id;
+    probes.push({ id, at: clock.now() });
+    return new Promise(resolve => clock.setTimer(() => resolve(runtime(id === 'peer::h' ? 'running' : 'idle')), 4000));
+  } });
+  reconciler.onEvent(event(1, 'peer::h', 'running'));
+  reconciler.start();
+  reconciler.configure('all-devices', true);
+  for (let second = 0; second < 260; second++) {
+    await clock.advance(1000);
+    update();
+  }
+
+  const visited = new Set(probes.map(({ id }) => id));
+  assert.deepEqual([...visited].sort(), candidates.map(id => 'peer::' + id));
+  assert.ok(alarmSamples.every(active => active === false), 'the overlay stayed dark throughout all 260 seconds');
+  assert.deepEqual(probes.slice(0, 6).map(({ id }) => id),
+    ['peer::a', 'peer::b', 'peer::c', 'peer::d', 'peer::h', 'peer::e']);
+  const ownProbes = probes.filter(({ id }) => id === 'peer::h');
+  assert.ok(ownProbes.length >= 3);
+  assert.ok(ownProbes.slice(1).every(({ at }, index) => at - ownProbes[index].at < 90_000));
+  assert.equal(reconciler.sessions.get('peer::h').category, 'running');
+  reconciler.dispose();
+});
+
+test('a budget deferral keeps a known running task counted while an attempted timeout ages out', async () => {
+  const clock = fakeClock();
+  const probes = [];
+  const reconciler = new Reconciler({ ...clock, changed() {}, call(tool, args) {
+    if (tool === 'list_sessions') return grouped(group('peer', ['a', 'b', 'c']));
+    probes.push(args.session_id);
+    if (args.session_id === 'peer::a') return new Promise(() => {});
+    return new Promise(resolve => clock.setTimer(() => resolve(runtime('idle')), 4000));
+  } });
+  reconciler.onEvent(event(1, 'peer::a', 'running'));
+  reconciler.onEvent(event(2, 'peer::c', 'running'));
+  reconciler.configure('all-devices', true);
+  await clock.flush();
+  clock.elapseWall(90_000);
+  await clock.advance(8500);
+  assert.deepEqual(probes, ['peer::a', 'peer::b']);
+  assert.equal(reconciler.sessions.has('peer::a'), false);
+  assert.equal(reconciler.sessions.get('peer::c').category, 'running');
   reconciler.dispose();
 });
 
