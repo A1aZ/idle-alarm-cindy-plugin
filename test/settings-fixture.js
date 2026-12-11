@@ -11,14 +11,17 @@ if (location.pathname === '/settings/index.html') {
   // Error collection is installed before the packaged deferred scripts.
 } else if (location.pathname === '/logic') {
   let nodeState = { ok: true, overlayRunning: false, visible: false, lockedDisplays: [] };
+  window.fixtureRemote = { ok: true, groups: [{
+    deviceId: 'peer', ok: true, available: true, local: false, hasMore: false, nextCursor: null,
+    sessions: [{ id: 'peer::remote-task', status: 'active' }],
+  }] };
   window.cindy = {
     onHostMessage(callback) { window.deliver = callback; },
     host: { call: async (_, tool, args) => {
-      if (tool !== 'list_sessions') return { ok: true, phase: 'running', record_status: 'active' };
-      if (args.device === 'all') return { ok: true, groups: [{
-        deviceId: 'peer', ok: true, available: true, local: false, hasMore: false, nextCursor: null,
-        sessions: [{ id: 'peer::remote-task', status: 'active' }],
-      }] };
+      if (tool === 'get_session_runtime') return { ok: true,
+        phase: args.session_id === 'peer::remote-task' && !window.fixtureRemote.groups.some(group => group.sessions?.length)
+          ? 'completed' : 'running', record_status: 'active' };
+      if (args.device === 'all') return window.fixtureRemote;
       return { ok: true, sessions: [{ id: 'test-task', status: 'active' }], hasMore: false };
     } },
     node: { request: async ({ method, params }) => {
@@ -37,8 +40,8 @@ if (location.pathname === '/settings/index.html') {
   const channel = new BroadcastChannel('idle-alarm-cindy-plugin');
   const received = [];
   channel.onmessage = ({ data }) => received.push([data.type, data.status?.baseState]);
-  const wait = async (check, message) => {
-    for (let i = 0; i < 100; i++) {
+  const wait = async (check, message, attempts = 100) => {
+    for (let i = 0; i < attempts; i++) {
       if (await check()) return;
       await new Promise(resolve => setTimeout(resolve, 20));
     }
@@ -47,6 +50,12 @@ if (location.pathname === '/settings/index.html') {
   const verify = (condition, message) => { if (!condition) throw new Error(message); };
   const element = (iframe, id) => iframe.contentDocument.getElementById(id);
   const pref = async () => (await fetch('/kv')).json();
+  const remoteCounts = () => element(first, 'remoteCounts').textContent;
+  function refreshRemote(payload) {
+    logic.contentWindow.fixtureRemote = { ok: true, ...payload };
+    logic.contentWindow.deliver({ type: 'tool-call', tool: 'idle_alarm_control', callId: 'fixture-refresh',
+      args: { action: 'reconcile' } });
+  }
 
   (async () => {
     await wait(() => element(first, 'status')?.textContent === 'Working', 'English working status');
@@ -55,12 +64,21 @@ if (location.pathname === '/settings/index.html') {
     const scope = element(first, 'taskScope');
     verify(scope.querySelector('[value="all-devices"]').checked, 'all online scope default');
     verify(scope.querySelector('legend').textContent === 'Computers to monitor', 'English scope label');
-    verify(element(first, 'remoteCounts').textContent === 'Other computers · 1 running · 0 waiting', 'English remote counts');
+    verify(remoteCounts() === 'Other computers · 1 running · 0 waiting', 'English remote counts');
+    const localGroup = { deviceId: 'local-group', local: true, ok: true, available: true, sessions: [], hasMore: false };
+    refreshRemote({ groups: [localGroup], partial: true, discoveryError: 'DEVICE_DISCOVERY_FAILED' });
+    await wait(() => remoteCounts().includes('Could not discover remote computers'), 'English discovery failure', 300);
     logic.contentWindow.deliver({ type: 'host-context-changed', ok: true, context: { uiLocale: 'zh-TW' } });
     await wait(() => element(first, 'status')?.textContent === '工作中', 'live Chinese language switch');
     verify(second.contentDocument.documentElement.lang === 'zh-CN', 'second page language switch');
     verify(scope.querySelector('legend').textContent === '任务统计范围', 'Chinese scope label');
-    verify(element(first, 'remoteCounts').textContent === '其他电脑 · 运行中 1 · 等待操作 0', 'Chinese remote counts');
+    verify(remoteCounts() === '其他电脑 · 未能发现远端电脑 · 运行中 1 · 等待操作 0', 'Chinese discovery failure and retained count');
+    refreshRemote({ groups: [localGroup] });
+    await wait(() => remoteCounts().includes('未查到远端电脑'), 'Chinese no computers found', 300);
+    refreshRemote({ groups: [localGroup, {
+      deviceId: 'peer', local: false, ok: true, available: true, sessions: [], hasMore: false,
+    }] });
+    await wait(() => remoteCounts() === '其他电脑 · 已检查，未发现运行或等待中的任务', 'Chinese confirmed zero tasks', 300);
 
     const one = first.contentDocument.documentElement;
     const two = second.contentDocument.documentElement;

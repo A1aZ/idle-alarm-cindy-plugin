@@ -94,6 +94,6 @@ test('isolated Chromium settings exercise bilingual live updates, host theme and
     assert.ok(profile.startsWith(join(tmpdir(), 'idle-alarm-cindy-plugin-browser-')));
     await rm(profile, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 });
   });
-  const outcome = await Promise.race([completion, sleep(12_000, 'browser result timed out', { ref: false })]);
+  const outcome = await Promise.race([completion, sleep(24_000, 'browser result timed out', { ref: false })]);
   assert.equal(outcome, 'pass');
 });

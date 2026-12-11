@@ -98,22 +98,25 @@ test('remote polling discovers new work without events, rechecks known work outs
   reconciler.dispose();
 });
 
-test('offline list groups and a stalled runtime clear stale remote work while local and other remote work reconcile', async () => {
+test('offline devices leave the count, temporary failures keep known work, and long tasks are rechecked after reconnect', async () => {
   const clock = fakeClock();
   const probes = [];
-  let releaseRuntime;
+  let releaseRuntime, lists = 0;
   const reconciler = new Reconciler({ ...clock, changed() {}, call(tool, args) {
     if (tool === 'list_sessions') {
       if (args.device === 'local') return listed(['local-task']);
+      if (++lists > 1) return grouped(group('offline-peer', []), group('slow-peer', []));
       return grouped(
         group('offline-peer', [], { ok: false, available: false, errorCode: 'REMOTE_DEVICE_OFFLINE' }),
-        group('slow-peer', ['another']),
+        group('slow-peer', ['z-other']),
         group('online-peer', ['working']),
         group('failed-peer', [], { ok: false, errorCode: 'REMOTE_UNAVAILABLE' }),
       );
     }
     probes.push(args.session_id);
-    if (args.session_id === 'slow-peer::stale') return new Promise(resolve => { releaseRuntime = resolve; });
+    if (args.session_id === 'slow-peer::stale' && lists === 1) return new Promise(resolve => { releaseRuntime = resolve; });
+    if (args.session_id === 'slow-peer::stale') return runtime('idle');
+    if (args.session_id === 'offline-peer::old') return runtime('running');
     return runtime(args.session_id === 'online-peer::working' ? 'waiting-answer' : 'waiting-permission');
   } });
   reconciler.onEvent(event(1, 'offline-peer::old', 'running'));
@@ -128,25 +131,38 @@ test('offline list groups and a stalled runtime clear stale remote work while lo
   assert.equal(reconciler.sessions.get('local-task').category, 'waiting');
   assert.ok(probes.includes('online-peer::working'));
   await clock.advance(4500);
-  assert.deepEqual([...reconciler.sessions.keys()], ['local-task', 'online-peer::working']);
+  assert.equal(reconciler.sessions.has('offline-peer::old'), false);
+  for (const id of ['slow-peer::stale', 'failed-peer::old', 'absent-peer::old']) {
+    assert.equal(reconciler.sessions.get(id).category, 'running');
+  }
   assert.equal(reconciler.sessions.get('online-peer::working').category, 'waiting');
   assert.equal(reconciler.remoteChecking, false);
-  assert.deepEqual(reconciler.remoteDiscovery,
-    { checkedDevices: 1, unavailableDevices: 3, limitedDevices: 0, errorCode: null });
-  assert.ok(!probes.includes('slow-peer::another'));
-  releaseRuntime(runtime('running'));
-  await clock.flush();
-  assert.ok(!reconciler.sessions.has('slow-peer::stale'));
+  assert.equal(reconciler.remoteDiscovery.partial, true);
+  assert.equal(reconciler.remoteDiscovery.checkedDevices, 2);
+  assert.equal(reconciler.remoteDiscovery.unavailableDevices, 2);
+  assert.ok(probes.includes('slow-peer::z-other'));
+  releaseRuntime(runtime('idle'));
+  await clock.advance(4000);
+  assert.equal(reconciler.sessions.get('slow-peer::stale').category, 'running');
+  await clock.advance(21_000);
+  assert.equal(reconciler.sessions.get('offline-peer::old').category, 'running');
+  assert.equal(reconciler.sessions.has('slow-peer::stale'), false);
+  await clock.advance(25_000);
+  assert.equal(probes.filter(id => id === 'slow-peer::stale').length, 2, 'an idle task leaves the recheck list');
   reconciler.dispose();
 });
 
-test('an aggregate remote timeout degrades to local and a later discovery can recover', async () => {
+test('aggregate timeouts and partial discovery preserve known work and expose the coverage error', async () => {
   const clock = fakeClock();
   let lists = 0, lateList;
   const reconciler = new Reconciler({ ...clock, changed() {}, call(tool, args) {
     if (tool === 'get_session_runtime') return runtime('running');
     if (args.device === 'local') return listed([]);
     if (++lists === 1) return new Promise(resolve => { lateList = resolve; });
+    if (lists === 2) {
+      return ok({ groups: [group('local-group', [], { local: true })],
+        partial: true, discoveryError: 'DEVICE_DISCOVERY_FAILED' });
+    }
     return grouped(group('peer', ['working']));
   } });
   reconciler.onEvent(event(1, 'peer::stale', 'running'));
@@ -156,11 +172,74 @@ test('an aggregate remote timeout degrades to local and a later discovery can re
   assert.equal(reconciler.uncertain, false);
   assert.equal(reconciler.remoteChecking, false);
   assert.equal(reconciler.remoteDiscovery.errorCode, 'HOST_TIMEOUT');
-  assert.equal(reconciler.sessions.size, 0);
+  assert.equal(reconciler.sessions.get('peer::stale').category, 'running');
   lateList(grouped(group('peer', ['stale'])));
   await clock.advance(25_000);
-  assert.deepEqual([...reconciler.sessions.keys()], ['peer::working']);
+  assert.equal(reconciler.sessions.get('peer::stale').category, 'running');
+  assert.deepEqual(reconciler.remoteDiscovery, {
+    checkedDevices: 0, unavailableDevices: 0, limitedDevices: 0,
+    partial: true, discoveryError: 'DEVICE_DISCOVERY_FAILED', errorCode: 'DEVICE_DISCOVERY_FAILED',
+  });
+  await clock.advance(25_000);
+  assert.deepEqual([...reconciler.sessions.keys()], ['peer::stale', 'peer::working']);
   assert.equal(reconciler.remoteDiscovery.errorCode, null);
+  assert.equal(reconciler.remoteDiscovery.partial, false);
+  reconciler.dispose();
+});
+
+test('unconfirmed busy counts expire before the independent recheck entry is forgotten', async () => {
+  const clock = fakeClock();
+  const probes = [];
+  let online = false;
+  const reconciler = new Reconciler({ ...clock, changed() {}, call(tool, args) {
+    if (tool === 'list_sessions') return online ? grouped(group('peer', [])) : grouped();
+    probes.push(args.session_id);
+    return runtime('running');
+  } });
+  reconciler.onEvent(event(1, 'peer::old', 'running'));
+  reconciler.configure('all-devices', true);
+  await clock.advance(75_000);
+  assert.equal(reconciler.sessions.get('peer::old').category, 'running');
+  await clock.advance(25_000);
+  assert.equal(reconciler.sessions.has('peer::old'), false);
+  online = true;
+  await clock.advance(25_000);
+  assert.deepEqual(probes, ['peer::old']);
+  assert.equal(reconciler.sessions.get('peer::old').category, 'running');
+  online = false;
+  await clock.advance(25_000);
+  reconciler.configure('all-devices', false);
+  await clock.advance(24 * 60 * 60 * 1000);
+  reconciler.configure('all-devices', true);
+  await clock.flush();
+  online = true;
+  await clock.advance(25_000);
+  assert.deepEqual(probes, ['peer::old']);
+  assert.equal(reconciler.sessions.size, 0);
+  reconciler.dispose();
+});
+
+test('ordinary task errors leave other candidates reachable and a device budget rotates stalled lookups', async () => {
+  const clock = fakeClock();
+  const probes = [];
+  const reconciler = new Reconciler({ ...clock, changed() {}, call(tool, args) {
+    if (tool === 'list_sessions') return grouped(group('peer', ['a-error', 'b-stall', 'c-stall', 'd-stall', 'working']));
+    probes.push([args.session_id, clock.now()]);
+    if (args.session_id === 'peer::a-error') return { ok: false, errorCode: 'INTERNAL' };
+    if (args.session_id === 'peer::working') return runtime('running');
+    return new Promise(() => {});
+  } });
+  reconciler.configure('all-devices', true);
+  await clock.advance(12_000);
+  assert.deepEqual(probes, [
+    ['peer::a-error', 10_000], ['peer::b-stall', 10_000], ['peer::c-stall', 14_500], ['peer::d-stall', 19_000],
+  ]);
+  assert.equal(reconciler.remoteChecking, false);
+  assert.equal(reconciler.remoteDiscovery.partial, true);
+  await clock.advance(25_000);
+  assert.deepEqual(probes.slice(4, 6), [['peer::working', 47_000], ['peer::a-error', 47_000]]);
+  await clock.advance(12_000);
+  assert.equal(reconciler.sessions.get('peer::working').category, 'running');
   reconciler.dispose();
 });
 
@@ -287,6 +366,42 @@ test('dropped updates debounce 3 seconds and fence an older full reconciliation'
   await clock.flush();
   assert.equal(reconciler.sessions.size, 0);
 });
+
+for (const scope of ['local-only', 'all-devices']) {
+  test('a remote event carrying a queue gap triggers local recovery in ' + scope, async () => {
+    const clock = fakeClock();
+    let localLists = 0, remoteLists = 0, finishRemote;
+    const reconciler = new Reconciler({ ...clock, changed() {}, call(tool, args) {
+      if (tool === 'get_session_runtime') return runtime('running');
+      if (args.device === 'local') return listed(++localLists === 1 ? [] : ['missed-local-task']);
+      if (++remoteLists === 1) return new Promise(resolve => { finishRemote = resolve; });
+      return grouped(group('peer', ['missed-remote-task']));
+    } });
+    reconciler.start();
+    reconciler.configure(scope, true);
+    await clock.flush();
+    reconciler.onEvent(event(1, 'peer::carrier', 'running', 1));
+    assert.equal(reconciler.uncertain, true);
+    await clock.advance(2999);
+    assert.equal(localLists, 1);
+    await clock.advance(1);
+    assert.equal(localLists, 2);
+    assert.equal(reconciler.uncertain, false);
+    assert.equal(reconciler.sessions.get('missed-local-task').category, 'running');
+    if (scope === 'local-only') {
+      assert.equal(remoteLists, 0);
+      assert.equal(reconciler.sessions.has('peer::carrier'), false);
+    } else {
+      assert.equal(reconciler.sessions.get('peer::carrier').category, 'running');
+      assert.equal(remoteLists, 1);
+      finishRemote(grouped(group('peer', [])));
+      await clock.flush();
+      assert.equal(remoteLists, 2, 'an in-flight list issued before the gap needs a follow-up');
+      assert.equal(reconciler.sessions.get('peer::missed-remote-task').category, 'running');
+    }
+    reconciler.dispose();
+  });
+}
 
 test('HOST_NOT_READY keeps boot closed and recovers with low-frequency backoff', async () => {
   const clock = fakeClock();

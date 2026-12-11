@@ -27,6 +27,20 @@ function setContext(context) {
 
 function secondsLeft(until) { return Math.max(0, Math.ceil((until - Date.now()) / 1000)); }
 
+function remoteStatus() {
+  const { remoteChecking, remoteMonitoring, remoteDiscovery, remoteRunningCount, remoteWaitingCount } = status;
+  const counts = t.counts(remoteRunningCount, remoteWaitingCount);
+  let coverage;
+  if (!remoteMonitoring) coverage = t.remotePaused;
+  else if (remoteChecking || !remoteDiscovery) coverage = t.remoteChecking;
+  else if (remoteDiscovery.errorCode || remoteDiscovery.discoveryError) coverage = t.remoteDiscoveryFailed;
+  else if (remoteDiscovery.partial) coverage = t.remotePartial;
+  else if (!remoteDiscovery.checkedDevices) coverage = t.remoteNoDevices;
+  const hasTasks = remoteRunningCount + remoteWaitingCount > 0;
+  if (coverage) return hasTasks ? coverage + ' · ' + counts : coverage;
+  return hasTasks ? counts : t.remoteNoTasks;
+}
+
 function renderStatus() {
   let label = t[status.baseState] ?? t.booting;
   if (status.isTesting) label = status.testPreviewUntilMs === null ? t.preparing : t.testing(secondsLeft(status.testPreviewUntilMs));
@@ -39,8 +53,7 @@ function renderStatus() {
     ? t.localCounts + ' · ' + t.counts(status.localRunningCount, status.localWaitingCount)
     : t.counts(status.runningCount, status.waitingCount);
   byId('remoteCounts').hidden = !allDevices;
-  byId('remoteCounts').textContent = allDevices
-    ? t.remoteCounts + ' · ' + t.counts(status.remoteRunningCount, status.remoteWaitingCount) : '';
+  byId('remoteCounts').textContent = allDevices ? t.remoteCounts + ' · ' + remoteStatus() : '';
   const displays = status.lockedDisplays ?? [];
   byId('displays').hidden = !displays.length;
   byId('displays').textContent = displays.length

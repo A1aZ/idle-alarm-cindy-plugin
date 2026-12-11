@@ -147,6 +147,42 @@ test('the alarm stays dark for a remote provisioning task and scope changes upda
   assert.equal(state.overlayActive, true);
 });
 
+test('a single timeout for a known remote task outside the list does not start the alarm', async t => {
+  const origin = 200_000;
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: origin });
+  t.mock.method(performance, 'now', () => Date.now() - origin);
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ graceSeconds: 4 }));
+  let passes = 0;
+  const device = harness(t, { list: async (tool, args) => {
+    if (tool === 'list_sessions' && args.device === 'local') return emptyList(args);
+    if (tool === 'list_sessions') return { ok: true, groups: [{
+      deviceId: 'peer', ok: true, available: true, local: false, hasMore: false, nextCursor: null,
+      sessions: ++passes === 1 ? [{ id: 'peer::long-task', status: 'active' }] : [],
+    }] };
+    assert.equal(args.session_id, 'peer::long-task');
+    if (passes === 2) return new Promise(() => {});
+    return { ok: true, phase: passes === 1 ? 'running' : 'completed', record_status: 'active' };
+  } });
+  const advance = async ms => { t.mock.timers.tick(ms); await settle(); };
+  await settle();
+  assert.equal((await device.send()).result.status.remoteRunningCount, 1);
+  await advance(25_000);
+  await advance(4500);
+  await advance(4000);
+  let state = (await device.send()).result.status;
+  assert.equal(state.remoteRunningCount, 1);
+  assert.equal(state.remoteDiscovery.partial, true);
+  assert.equal(state.overlayActive, false);
+  assert.ok(!device.frames.some(([, params]) => params.active));
+
+  await advance(21_000);
+  state = (await device.send()).result.status;
+  assert.equal(state.remoteRunningCount, 0);
+  assert.equal(state.baseState, 'grace');
+  await advance(4000);
+  assert.equal((await device.send()).result.status.overlayActive, true);
+});
+
 test('remote polling pauses while snoozed or disabled and resumes when the snooze expires', async t => {
   const origin = 200_000;
   t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: origin });

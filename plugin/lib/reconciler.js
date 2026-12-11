@@ -13,8 +13,14 @@
   const REMOTE_WINDOW = 2 * 60 * 60 * 1000;
   const REMOTE_PAGE_SIZE = 12;
   const REMOTE_CONCURRENCY = 3;
+  const REMOTE_DEVICE_BUDGET = 12_000;
+  const REMOTE_BUSY_GRACE = 90_000;
+  const REMOTE_KNOWN_TTL = 24 * 60 * 60 * 1000;
+  const RUNTIME_TIMEOUT = 4500;
   const taskEvent = 'did-task-state-changed';
   const gone = new Set(['NOT_FOUND', 'SESSION_NOT_FOUND', 'ARCHIVED', 'DELETED']);
+  const endedPhases = new Set(['idle', 'completed', 'finished', 'error', 'failed', 'stopped', 'cancelled', 'canceled', 'interrupted']);
+  const unavailableDevice = new Set(['REMOTE_UNAVAILABLE', 'REMOTE_DISABLED', 'REMOTE_UNSUPPORTED', 'REMOTE_ACCESS_REVOKED']);
   const invalidCursor = new Set(['INVALID_CURSOR', 'CURSOR_EXPIRED', 'INVALID_ARGS']);
 
   function failure(code, message) {
@@ -46,6 +52,11 @@
       ? parts[0] : null;
   }
 
+  function confirmedRemoteState(status, activity) {
+    return status === 'archived' || status === 'deleted' || activity === null ||
+      endedPhases.has(activity?.phase) || classify(status, activity) !== null;
+  }
+
   class Reconciler {
     constructor({ call, changed, report = () => {}, now = () => performance.now(),
       setTimer = (callback, delay) => setTimeout(callback, delay), clearTimer = timer => clearTimeout(timer) }) {
@@ -62,6 +73,8 @@
       this.remoteEnabled = this.remoteChecking = false;
       this.nextRemoteAt = -Infinity;
       this.remoteDiscovery = null;
+      this.remoteKnown = new Map();
+      this.remoteLastProbed = new Map();
     }
 
     start() {
@@ -91,28 +104,35 @@
     }
 
     onEvent(msg) {
+      if (this.disposed || msg.type !== 'event' || msg.name !== taskEvent) return false;
       const { sessionId: rawId, state } = msg.data ?? {};
       const sessionId = typeof rawId === 'string' && rawId.startsWith('local::') ? rawId.slice(7) : rawId;
       const remote = remoteDeviceId(rawId) !== null;
-      if (this.disposed || msg.type !== 'event' || msg.name !== taskEvent ||
-          !(localId(sessionId) || (remote && this.taskScope === 'all-devices')) ||
-          !state || typeof state !== 'object') return false;
+      const dropped = msg.dropped > 0;
+      const acceptState = state && typeof state === 'object' &&
+        (localId(sessionId) || (remote && this.taskScope === 'all-devices'));
+      if (!dropped && !acceptState) return false;
       if (Number.isSafeInteger(msg.seq)) {
         if (msg.seq <= this.hostSeq) return false;
         this.hostSeq = msg.seq;
       }
-      if (msg.dropped > 0 && remote) this.refreshRemote();
-      if (msg.dropped > 0 && !remote) {
+      // The host attaches the queue-wide loss count to whichever event it delivers next.
+      if (dropped) {
         ++this.lossVersion;
         this.dropUntil = this.now() + LIST_INTERVAL;
         this.uncertain = true;
         this.wakePage?.();
         this.full().catch(() => {});
+        if (this.remoteEnabled) {
+          this.remoteChecking = true;
+          this.nextRemoteAt = Math.max(this.nextRemoteAt, this.dropUntil);
+          this.refreshRemote(true);
+        }
       }
-      const activity = state.activity;
-      const final = state.status === 'archived' || state.status === 'deleted';
-      if (final || (Object.hasOwn(state, 'activity') &&
-          (activity === null || typeof activity?.phase === 'string'))) {
+      const activity = state?.activity;
+      const final = state?.status === 'archived' || state?.status === 'deleted';
+      if (acceptState && (remote ? confirmedRemoteState(state.status, activity)
+        : final || activity === null || typeof activity?.phase === 'string')) {
         const seq = ++this.liveSeq;
         if (remote) this.remoteFlight?.fence.add(sessionId);
         else this.flight?.fence.set(sessionId, seq);
@@ -124,9 +144,14 @@
 
     apply(id, status, activity, updatedAtMs, liveEventSeq = 0) {
       const category = classify(status, activity);
+      const remote = remoteDeviceId(id) !== null;
+      if (remote) {
+        if (category) this.remoteKnown.set(id, null);
+        else this.remoteKnown.delete(id);
+      }
       if (!category) this.sessions.delete(id);
       else this.sessions.set(id, {
-        category, remote: remoteDeviceId(id) !== null,
+        category, remote,
         phase: activity.phase, interactionKind: activity.interactionKind ?? null,
         updatedAtMs: updatedAtMs ?? Date.now(), liveEventSeq,
       });
@@ -138,6 +163,8 @@
           if (entry.remote) this.sessions.delete(id);
         }
         this.remoteDiscovery = null;
+        this.remoteKnown.clear();
+        this.remoteLastProbed.clear();
       }
       this.taskScope = taskScope;
       const remoteEnabled = taskScope === 'all-devices' && enabled;
@@ -157,10 +184,11 @@
       this.remoteFlight.wake?.();
     }
 
-    refreshRemote() {
+    refreshRemote(followUp = false) {
       if (!this.remoteEnabled || this.disposed) return Promise.resolve();
       if (this.remoteFlight) {
         const flight = this.remoteFlight;
+        if (followUp && flight.started) flight.followUp = true;
         return flight.cancelled ? flight.promise.then(() => this.refreshRemote()) : flight.promise;
       }
       this.clearTimer(this.remoteTimer);
@@ -169,16 +197,17 @@
       flight.promise = Promise.resolve().then(() => this.discoverRemote(flight)).finally(() => {
         this.remoteFlight = null;
         if (flight.cancelled) return;
-        this.remoteChecking = false;
-        this.remoteTimer = this.setTimer(() => this.refreshRemote(), REMOTE_INTERVAL);
+        this.remoteChecking = Boolean(flight.followUp);
+        if (flight.followUp) this.refreshRemote();
+        else this.remoteTimer = this.setTimer(() => this.refreshRemote(), REMOTE_INTERVAL);
         this.changed();
       });
       return flight.promise;
     }
 
     async discoverRemote(flight) {
-      const delay = this.nextRemoteAt - this.now();
-      if (!flight.cancelled && delay > 0) {
+      while (!flight.cancelled && this.now() < this.nextRemoteAt) {
+        const delay = this.nextRemoteAt - this.now();
         await new Promise(resolve => {
           const timer = this.setTimer(resolve, delay);
           flight.wake = () => { this.clearTimer(timer); resolve(); };
@@ -186,68 +215,104 @@
         flight.wake = null;
       }
       if (flight.cancelled) return;
+      flight.started = true;
       this.nextRemoteAt = this.now() + LIST_INTERVAL;
       const known = new Map();
       const found = new Map();
-      for (const [id, entry] of this.sessions) {
-        if (!entry.remote) continue;
+      const offline = new Set();
+      for (const id of this.remoteKnown.keys()) {
         const deviceId = remoteDeviceId(id);
         if (!known.has(deviceId)) known.set(deviceId, []);
         known.get(deviceId).push(id);
-        found.set(id, null);
       }
-      const summary = { checkedDevices: 0, unavailableDevices: 0, limitedDevices: 0, errorCode: null };
+      const summary = {
+        checkedDevices: 0, unavailableDevices: 0, limitedDevices: 0,
+        partial: false, discoveryError: null, errorCode: null,
+      };
       let groups = [];
       try {
         const result = await this.host('list_sessions', {
           ...listArgs, device: 'all', limit: REMOTE_PAGE_SIZE,
           from: new Date(Date.now() - REMOTE_WINDOW).toISOString(),
         }, 15_000);
+        summary.discoveryError = result.discoveryError ?? null;
+        summary.partial = result.partial === true || Boolean(summary.discoveryError);
+        summary.errorCode = summary.discoveryError;
         if (!Array.isArray(result.groups)) throw failure('HOST_RESPONSE_ERROR', 'Device groups were missing.');
         groups = result.groups.filter(group => group?.local === false && localId(group.deviceId));
       } catch (error) {
-        summary.errorCode = error.code ?? 'HOST_REQUEST_FAILED';
+        summary.partial = true;
+        summary.errorCode = error?.code ?? 'HOST_REQUEST_FAILED';
       }
       let next = 0;
       await Promise.all(Array.from({ length: Math.min(REMOTE_CONCURRENCY, groups.length) }, async () => {
         while (!flight.cancelled && next < groups.length) {
           const group = groups[next++];
-          if (group.ok !== true || group.available !== true || !Array.isArray(group.sessions)) {
+          const deviceId = group.deviceId;
+          if (group.available === false || group.errorCode === 'REMOTE_DEVICE_OFFLINE') offline.add(deviceId);
+          if (offline.has(deviceId) || group.ok !== true || group.available !== true || !Array.isArray(group.sessions)) {
             summary.unavailableDevices++;
+            summary.partial = true;
             continue;
           }
           if (group.hasMore) summary.limitedDevices++;
-          const checked = await this.probeRemoteDevice(flight, group, known.get(group.deviceId) ?? [], found);
-          if (checked) summary.checkedDevices++;
+          const result = await this.probeRemoteDevice(flight, group, known.get(deviceId) ?? [], found);
+          if (result === 'offline') offline.add(deviceId);
+          if (result === 'checked' || result === 'partial') summary.checkedDevices++;
           else summary.unavailableDevices++;
+          if (result !== 'checked') summary.partial = true;
         }
       }));
       if (flight.cancelled) return;
       for (const [id, runtime] of found) {
         if (!flight.fence.has(id)) this.applyRuntime(id, runtime);
       }
+      const now = this.now();
+      for (const [id, unconfirmedSince] of this.remoteKnown) {
+        if (flight.fence.has(id)) continue;
+        const deviceOffline = offline.has(remoteDeviceId(id));
+        if (found.has(id) && !deviceOffline) continue;
+        const since = unconfirmedSince ?? now;
+        if (now - since >= REMOTE_KNOWN_TTL) this.remoteKnown.delete(id);
+        else this.remoteKnown.set(id, since);
+        if (deviceOffline || now - since >= REMOTE_BUSY_GRACE) this.sessions.delete(id);
+      }
+      const devices = new Set([...known.keys(), ...groups.map(group => group.deviceId)]);
+      for (const id of this.remoteLastProbed.keys()) {
+        if (!devices.has(id)) this.remoteLastProbed.delete(id);
+      }
       this.remoteDiscovery = summary;
     }
 
     async probeRemoteDevice(flight, group, known, found) {
+      const deviceId = group.deviceId;
       const ids = new Set(known);
       for (const row of group.sessions.slice(0, REMOTE_PAGE_SIZE)) {
-        if (row?.status === 'active' && remoteDeviceId(row.id) === group.deviceId) ids.add(row.id);
+        if (row?.status === 'active' && remoteDeviceId(row.id) === deviceId) ids.add(row.id);
       }
-      for (const id of ids) {
-        if (flight.cancelled) return false;
+      const ordered = [...ids].sort();
+      const cursor = this.remoteLastProbed.get(deviceId);
+      const start = cursor === undefined ? 0 : Math.max(0, ordered.findIndex(id => id > cursor));
+      const deadline = this.now() + REMOTE_DEVICE_BUDGET;
+      let result = 'checked';
+      for (const id of [...ordered.slice(start), ...ordered.slice(0, start)]) {
+        if (flight.cancelled) return 'partial';
         if (flight.fence.has(id)) continue;
+        const remaining = deadline - this.now();
+        if (remaining <= 0) return 'partial';
+        this.remoteLastProbed.set(deviceId, id);
         try {
-          found.set(id, await this.runtime(id));
+          const runtime = await this.runtime(id, Math.min(RUNTIME_TIMEOUT, remaining));
+          if (!runtime || confirmedRemoteState(runtime.record_status, { phase: runtime.phase })) found.set(id, runtime);
+          else result = 'partial';
         } catch (error) {
-          // A single unreachable device must not consume a timeout for every session on it.
-          if (error.code === 'REMOTE_DEVICE_OFFLINE') {
-            for (const deviceSession of ids) found.set(deviceSession, null);
-          }
-          return false;
+          if (error?.code === 'REMOTE_DEVICE_OFFLINE') return 'offline';
+          if (unavailableDevice.has(error?.code)) return 'unavailable';
+          result = 'partial';
         }
       }
-      return true;
+      this.remoteLastProbed.delete(deviceId);
+      return result;
     }
 
     full() {
@@ -276,7 +341,7 @@
       this.run(true).then(resolve, reject);
     }
 
-    async host(tool, args, timeoutMs = 4500) {
+    async host(tool, args, timeoutMs = RUNTIME_TIMEOUT) {
       let timeout;
       try {
         return await Promise.race([
@@ -290,13 +355,13 @@
       }
     }
 
-    async runtime(id) {
+    async runtime(id, timeoutMs) {
       try {
-        const runtime = await this.host('get_session_runtime', { session_id: id });
+        const runtime = await this.host('get_session_runtime', { session_id: id }, timeoutMs);
         if (typeof runtime.phase !== 'string') throw failure('HOST_RESPONSE_ERROR', 'Task phase was missing.');
         return runtime;
       } catch (error) {
-        if (gone.has(error.code)) return null;
+        if (gone.has(error?.code)) return null;
         throw error;
       }
     }
