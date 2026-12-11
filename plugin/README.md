@@ -1,0 +1,13 @@
+# Idle Alarm
+
+This plugin uses the `idle-alarm-cindy-plugin` ID. [Source and development guide](https://github.com/A1aZ/idle-alarm-cindy-plugin)
+
+Idle Alarm breathes red around the desktop edges when no local Cindy task is running. The overlay lets you continue clicking and typing normally.
+
+In the plugin settings, choose an edge glow or a full-screen tint, adjust brightness and breathing period, and set the idle delay. By default, tasks waiting for approval or an answer allow the alarm to fire. Switch on **Treat waiting as work** to keep the alarm off while any task waits for you.
+
+The glow follows Cindy's display by default. You can use all displays, preview the glow for five seconds, snooze it, or turn it off entirely.
+
+If a larger secondary Cindy window on another monitor draws the glow away from your main window, choose **All displays**.
+
+The plugin needs Cindy 0.1.168 or later and runs on Windows and macOS. Its native overlay builds locally. If macOS reports that the compiler is unavailable, run `xcode-select --install` in Terminal and click **Retry check** in plugin settings.

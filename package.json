@@ -1,0 +1,7 @@
+{
+  "name": "idle-alarm-cindy-plugin",
+  "private": true,
+  "type": "commonjs",
+  "scripts": { "test": "node --test test/*.test.mjs" },
+  "engines": { "node": ">=22" }
+}

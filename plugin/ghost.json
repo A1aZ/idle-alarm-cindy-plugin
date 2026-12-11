@@ -1,0 +1,93 @@
+{
+  "schemaVersion": 3,
+  "minCindyVersion": "0.1.168",
+  "id": "idle-alarm-cindy-plugin",
+  "name": "摸鱼警报",
+  "description": "Cindy 没在干活时，自动在 Cindy 所在桌面边缘亮起红色呼吸警报",
+  "whenToUse": "查看摸鱼警报当前状态、开启或关闭空闲红光警报、临时静音（如演示或录屏时）、触发 5 秒测试闪烁，或调整红光显示模式与多屏范围时使用。",
+  "icon": "assets/icon.png",
+  "version": "0.1.0",
+  "releaseNotes": "首版支持在空闲时显示红色呼吸浮层，可在边缘晕影和全屏红光之间切换。浮层可跟随应用所在显示器，支持点击穿透、五秒预览、临时静音和双语明暗主题。",
+  "locales": {
+    "en": "locales/en.json",
+    "zh-CN": "locales/zh-CN.json"
+  },
+  "readme": {
+    "en": "README.md",
+    "zh-CN": "README.zh-CN.md"
+  },
+  "entry": "main.js",
+  "launch": "resident",
+  "command": "idle-alarm-cindy-plugin",
+  "settingsHtml": "settings/index.html",
+  "showTaskPreferences": false,
+  "subscribe": {
+    "topics": [
+      "task-state"
+    ]
+  },
+  "agent": {
+    "hostTools": [
+      "history",
+      "control"
+    ]
+  },
+  "node": {
+    "entry": "node/worker.cjs",
+    "protocol": "json-rpc-stdio",
+    "lifecycle": "resident"
+  },
+  "tools": [
+    {
+      "name": "idle_alarm_status",
+      "description": "查看摸鱼警报当前状态（是否闪烁、运行中与等待中任务数、静音倒计时、当前生效配置、目标显示器及覆盖层健康状态）。",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "idle_alarm_control",
+      "description": "控制摸鱼警报：开启、关闭、临时静音指定分钟、提前恢复静音，或触发 5 秒测试闪烁（可选更新视觉模式、等待态判定或多屏模式）。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": ["enable", "disable", "snooze", "resume", "test", "stop_test", "reconcile"],
+            "description": "要执行的控制动作"
+          },
+          "snoozeMinutes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 480,
+            "description": "action 为 snooze 时的静音分钟数，默认 30"
+          },
+          "testSeconds": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 30,
+            "description": "action 为 test 时的预览秒数，默认 5"
+          },
+          "visualMode": {
+            "type": "string",
+            "enum": ["vignette", "fullscreen"],
+            "description": "可选：切换视觉模式（vignette=四周晕影，fullscreen=全屏半透明红光）"
+          },
+          "waitingCountsAsIdle": {
+            "type": "boolean",
+            "description": "可选：等待审批/回答是否算空闲（true=触发红闪，false=不算空闲）"
+          },
+          "displayScope": {
+            "type": "string",
+            "enum": ["follow-cindy", "all-displays"],
+            "description": "可选：显示器锁定范围"
+          }
+        },
+        "required": ["action"],
+        "additionalProperties": false
+      }
+    }
+  ]
+}

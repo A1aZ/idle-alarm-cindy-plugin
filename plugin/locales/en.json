@@ -1,0 +1,13 @@
+{
+  "name": "Idle Alarm",
+  "description": "Red breathing desktop glow whenever Cindy sits idle",
+  "whenToUse": "Use to check Idle Alarm status, enable or disable the red desktop breathing glow, snooze it during demos or recordings, trigger a 5-second visual test, or adjust glow style and monitor scope.",
+  "tools": {
+    "idle_alarm_status": {
+      "description": "Read current Idle Alarm state, active/waiting task counts, snooze countdown, active settings, locked display info, and native overlay diagnostics."
+    },
+    "idle_alarm_control": {
+      "description": "Enable, disable, snooze, resume, reconcile, or run a 5-second visual test for Idle Alarm, with optional style or display scope updates."
+    }
+  }
+}

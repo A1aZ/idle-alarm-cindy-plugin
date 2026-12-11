@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Idle Alarm</title>
+  <link rel="stylesheet" href="/settings/settings.css">
+  <script defer src="/lib/config.js"></script>
+  <script defer src="/lib/i18n.js"></script>
+  <script defer src="/settings/settings.js"></script>
+</head>
+<body>
+  <main>
+    <section class="summary" aria-labelledby="status">
+      <div class="headline"><span class="signal" aria-hidden="true"></span><strong id="status">Checking Cindy tasks…</strong></div>
+      <p id="counts"></p>
+      <p id="displays" hidden></p>
+      <div id="diagnostics" hidden>
+        <p id="error" role="status"></p>
+        <button id="retry" type="button" data-text="retry">Retry check</button>
+      </div>
+    </section>
+    <section class="controls" aria-label="Idle Alarm">
+      <label class="row"><span data-text="enabled">Enable Idle Alarm</span><input id="enabled" type="checkbox" role="switch"></label>
+      <div class="actions">
+        <button id="preview" type="button">Test glow for 5 seconds</button>
+        <button id="snooze" type="button">Snooze for 30 min</button>
+        <select id="snoozeMinutes" aria-label="Snooze duration">
+          <option value="15">15 min</option><option value="30" selected>30 min</option><option value="60">60 min</option>
+        </select>
+      </div>
+    </section>
+    <section aria-labelledby="visual">
+      <h2 id="visual" data-text="visual">Glow</h2>
+      <fieldset id="visualMode">
+        <legend data-text="visualMode">Appearance</legend>
+        <div class="segments">
+          <label><input type="radio" name="visualMode" value="vignette"><span data-text="vignette">Edge glow</span></label>
+          <label><input type="radio" name="visualMode" value="fullscreen"><span data-text="fullscreen">Full-screen tint</span></label>
+        </div>
+      </fieldset>
+      <div class="slider">
+        <div class="row"><label for="intensity" data-text="intensity">Brightness</label><output for="intensity" id="intensityValue"></output></div>
+        <input id="intensity" type="range" min="10" max="100" step="1">
+      </div>
+      <div class="slider">
+        <div class="row"><label for="breathPeriodSec" data-text="breathPeriodSec">Breathing period</label><output for="breathPeriodSec" id="breathPeriodSecValue"></output></div>
+        <input id="breathPeriodSec" type="range" min="0.8" max="6" step="0.1">
+        <div class="row scale"><span data-text="fast">Faster</span><span data-text="slow">Slower</span></div>
+      </div>
+    </section>
+    <section aria-labelledby="behavior">
+      <h2 id="behavior" data-text="behavior">When and where</h2>
+      <div class="slider">
+        <div class="row"><label for="graceSeconds" data-text="graceSeconds">Idle delay</label><output for="graceSeconds" id="graceSecondsValue"></output></div>
+        <input id="graceSeconds" type="range" min="0" max="30" step="1" aria-describedby="graceHelp">
+        <p id="graceHelp" data-text="graceHelp">Wait this long before the alarm starts when tasks go idle.</p>
+      </div>
+      <div>
+        <label class="row"><span data-text="waiting">Treat waiting as work</span><input id="waiting" type="checkbox" role="switch" aria-describedby="waitingHelp"></label>
+        <p id="waitingHelp" data-text="waitingHelp">Keep the alarm off while a task is waiting for your approval or answer.</p>
+      </div>
+      <fieldset id="displayScope">
+        <legend data-text="displayScope">Displays</legend>
+        <div class="segments">
+          <label><input type="radio" name="displayScope" value="follow-cindy"><span data-text="follow-cindy">Follow Cindy’s display</span></label>
+          <label><input type="radio" name="displayScope" value="all-displays"><span data-text="all-displays">All displays</span></label>
+        </div>
+      </fieldset>
+    </section>
+  </main>
+</body>
+</html>
