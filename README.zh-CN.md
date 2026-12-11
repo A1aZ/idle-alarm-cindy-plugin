@@ -4,6 +4,12 @@
 
 当前桌面的 Cindy 没有运行中的任务时，摸鱼警报会显示红色呼吸浮层。支持边缘晕影、全屏红光、跟随 Cindy 所在屏幕、所有显示器、亮度和空闲宽限调节。鼠标点击可穿过浮层，键盘焦点保持在原应用。设置页提供五秒预览和临时静音。
 
+## 观看演示
+
+[![摸鱼警报在 Cindy 所在屏幕亮起红色呼吸光，副屏保持安静](promo/preview/zh/02-alarm.webp)](https://raw.githubusercontent.com/A1aZ/idle-alarm-cindy-plugin/main/promo/video/idle-alarm-promo-zh.mp4)
+
+[下载 16 秒中文版演示（1080p MP4）](https://raw.githubusercontent.com/A1aZ/idle-alarm-cindy-plugin/main/promo/video/idle-alarm-promo-zh.mp4)
+
 ## 安装
 
 - 支持 Windows 和 macOS，需要 Cindy 0.1.168 或更高版本。

@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#080c10">
+  <title>摸鱼警报 · Idle Alarm</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+  <script defer src="promo.min.js"></script>
+</head>
+<body>
+  <main class="player">
+    <section class="stage" aria-label="Idle Alarm">
+      <canvas id="film" width="1920" height="1080" role="img" aria-label="摸鱼警报四幕演示"></canvas>
+      <p id="unavailable" class="unavailable" hidden></p>
+      <button id="exit-clean" class="exit-clean" hidden>退出纯净模式 <kbd>Esc</kbd></button>
+    </section>
+
+    <section id="controls" class="controls" aria-label="影片控制">
+      <div id="chapters" class="chapters" role="group" aria-label="四幕分镜">
+        <button data-scene="0"><span class="meter"></span><span class="number">01</span><span class="chapter-name">干活中</span></button>
+        <button data-scene="1"><span class="meter"></span><span class="number">02</span><span class="chapter-name">警报响起</span></button>
+        <button data-scene="2"><span class="meter"></span><span class="number">03</span><span class="chapter-name">两种模式</span></button>
+        <button data-scene="3"><span class="meter"></span><span class="number">04</span><span class="chapter-name">恢复工作</span></button>
+      </div>
+      <div class="toolbar">
+        <div class="toolgroup">
+          <button id="play" class="icon-button" aria-label="暂停" title="暂停">
+            <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path id="play-icon" fill="currentColor" d="M8 5h3v14H8zm5 0h3v14h-3z"/></svg>
+          </button>
+          <output id="time" aria-live="off">00:00 <span>/ 00:16</span></output>
+        </div>
+        <div class="toolgroup actions">
+          <button id="language" title="Switch to English">English</button>
+          <button id="mode" title="切换呼吸模式">模式 · 自动</button>
+          <button id="clean">纯净模式</button>
+          <button id="export" class="export">
+            <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M5 17v3h14v-3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span id="export-label">导出 WebM</span>
+          </button>
+        </div>
+      </div>
+      <p id="status" class="status" role="status" hidden></p>
+    </section>
+  </main>
+</body>
+</html>

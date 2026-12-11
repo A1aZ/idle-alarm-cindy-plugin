@@ -1,0 +1,12 @@
+{
+  "name": "idle-alarm-promo",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild scene.js --bundle --format=iife --target=es2022 --minify --legal-comments=eof --outfile=promo.min.js"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "three": "0.187.0"
+  }
+}

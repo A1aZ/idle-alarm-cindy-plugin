@@ -4,6 +4,12 @@
 
 Idle Alarm adds a red breathing glow when Cindy has no running tasks on the current desktop. Choose an edge vignette or a full-screen tint, follow Cindy's display or use every display, and adjust the brightness and idle delay. The overlay lets clicks through and keeps keyboard focus in the current app. Plugin settings provide a five-second preview and a temporary snooze.
 
+## Watch the demo
+
+[![Idle Alarm lights up Cindy’s display while the second display stays quiet](promo/preview/en/02-alarm.webp)](https://raw.githubusercontent.com/A1aZ/idle-alarm-cindy-plugin/main/promo/video/idle-alarm-promo-en.mp4)
+
+[Download the 16-second English demo (1080p MP4)](https://raw.githubusercontent.com/A1aZ/idle-alarm-cindy-plugin/main/promo/video/idle-alarm-promo-en.mp4)
+
 ## Install
 
 - Use Cindy 0.1.168 or later on Windows or macOS.

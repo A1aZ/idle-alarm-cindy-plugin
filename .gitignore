@@ -1,2 +1,7 @@
 node_modules/
 *.cindy
+
+# Local promo recordings and encoding scratch space
+/promo/**/*.webm
+/promo/.tmp/
+/promo/**/.DS_Store
