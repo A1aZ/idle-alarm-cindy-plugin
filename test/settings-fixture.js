@@ -79,6 +79,17 @@ if (location.pathname === '/settings/index.html') {
       deviceId: 'peer', local: false, ok: true, available: true, sessions: [], hasMore: false,
     }] });
     await wait(() => remoteCounts() === '其他电脑 · 已检查，未发现运行或等待中的任务', 'Chinese confirmed zero tasks', 300);
+    logic.contentWindow.deliver({ type: 'host-context-changed', ok: true, context: { uiLocale: 'en-US' } });
+    await wait(() => remoteCounts() === 'Other computers · No running or waiting tasks found', 'English confirmed zero tasks');
+    refreshRemote({ groups: [localGroup, {
+      deviceId: 'peer', local: false, ok: true, available: true, hasMore: true, nextCursor: 'more-history',
+      sessions: Array.from({ length: 12 }, (_, index) => ({ id: 'peer::history-' + index, status: 'archived' })),
+    }] });
+    await wait(() => remoteCounts() === 'Other computers · No running or waiting tasks found among the recent tasks checked',
+      'English zero limited to the pages checked', 300);
+    logic.contentWindow.deliver({ type: 'host-context-changed', ok: true, context: { uiLocale: 'zh-TW' } });
+    await wait(() => remoteCounts() === '其他电脑 · 已检查的近期任务中未发现运行或等待中的任务',
+      'Chinese zero limited to the pages checked');
 
     const one = first.contentDocument.documentElement;
     const two = second.contentDocument.documentElement;
