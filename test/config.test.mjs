@@ -7,10 +7,13 @@ test('missing, legacy and malformed values get safe defaults', () => {
   assert.deepEqual(normalizeConfig(null, 100), defaults);
   assert.deepEqual(normalizeConfig({
     schemaVersion: 5, snoozeUntilMs: 100, visualMode: 'other', intensity: NaN,
-    enabled: 'false', displayScope: 8, waitingCountsAsIdle: 1,
+    enabled: 'false', displayScope: 8, waitingCountsAsIdle: 1, taskScope: 'unknown',
   }, 100), defaults);
   assert.equal(normalizeConfig({ snoozeUntilMs: 101 }, 100).snoozeUntilMs, 101);
   assert.equal(normalizeConfig({ snoozeUntilMs: 101.2 }, 100).snoozeUntilMs, null);
+  const legacy = normalizeConfig({ schemaVersion: 1, visualMode: 'fullscreen', enabled: false }, 100);
+  assert.deepEqual(legacy, { ...defaults, visualMode: 'fullscreen', enabled: false, taskScope: 'all-devices' });
+  assert.equal(normalizeConfig({ taskScope: 'local-only' }, 100).taskScope, 'local-only');
 });
 
 test('number preferences clamp and quantize independently', () => {
@@ -24,10 +27,11 @@ test('number preferences clamp and quantize independently', () => {
 
 test('patch validation rejects multiple, structural and invalid fields', () => {
   for (const patch of [[], {}, { enabled: false, intensity: 20 }, { schemaVersion: 8 },
-    { intensity: '85' }, { displayScope: 'unknown' }, { snoozeUntilMs: 1.5 }, { toString: 1 }]) {
+    { intensity: '85' }, { displayScope: 'unknown' }, { taskScope: 'remote-only' }, { snoozeUntilMs: 1.5 }, { toString: 1 }]) {
     assert.throws(() => parsePatch(patch), { code: 'INVALID_ARGS' });
   }
   assert.deepEqual(parsePatch({ snoozeUntilMs: null }), { snoozeUntilMs: null });
+  assert.deepEqual(parsePatch({ taskScope: 'local-only' }), { taskScope: 'local-only' });
 });
 
 test('serialized patches merge latest persisted fields and recover after a failed write', async () => {

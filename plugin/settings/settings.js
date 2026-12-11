@@ -6,6 +6,7 @@ const channel = new BroadcastChannel(channelName);
 const waiting = new Map();
 const edits = new Map();
 const sliders = ['intensity', 'breathPeriodSec', 'graceSeconds'];
+const segments = ['visualMode', 'displayScope', 'taskScope'];
 let config = normalizeConfig();
 let status = { baseState: 'booting', runningCount: 0, waitingCount: 0 };
 let locale = 'en';
@@ -33,7 +34,13 @@ function renderStatus() {
   else if (status.baseState === 'snoozed') label = t.snoozed(Math.ceil(secondsLeft(status.snoozeUntilMs) / 60));
   document.querySelector('.summary').dataset.active = String(status.visible === true);
   byId('status').textContent = label;
-  byId('counts').textContent = t.counts(status.runningCount, status.waitingCount);
+  const allDevices = status.taskScope === 'all-devices';
+  byId('counts').textContent = allDevices
+    ? t.localCounts + ' · ' + t.counts(status.localRunningCount, status.localWaitingCount)
+    : t.counts(status.runningCount, status.waitingCount);
+  byId('remoteCounts').hidden = !allDevices;
+  byId('remoteCounts').textContent = allDevices
+    ? t.remoteCounts + ' · ' + t.counts(status.remoteRunningCount, status.remoteWaitingCount) : '';
   const displays = status.lockedDisplays ?? [];
   byId('displays').hidden = !displays.length;
   byId('displays').textContent = displays.length
@@ -58,7 +65,7 @@ function render() {
   const value = key => edits.get(key)?.value ?? config[key];
   byId('enabled').checked = value('enabled');
   byId('waiting').checked = !value('waitingCountsAsIdle');
-  for (const key of ['visualMode', 'displayScope']) {
+  for (const key of segments) {
     for (const radio of byId(key).querySelectorAll('input')) radio.checked = radio.value === value(key);
   }
   for (const key of sliders) {
@@ -123,7 +130,7 @@ channel.onmessage = ({ data: message }) => {
 
 byId('enabled').addEventListener('change', event => patch('enabled', event.target.checked));
 byId('waiting').addEventListener('change', event => patch('waitingCountsAsIdle', !event.target.checked));
-for (const key of ['displayScope', 'visualMode']) {
+for (const key of segments) {
   byId(key).addEventListener('change', event => patch(key, event.target.value));
 }
 for (const key of sliders) {

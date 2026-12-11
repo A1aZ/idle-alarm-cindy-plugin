@@ -12,11 +12,16 @@
     graceSeconds: 4,
     waitingCountsAsIdle: true,
     displayScope: 'follow-cindy',
+    taskScope: 'all-devices',
   });
 
   const channelName = 'idle-alarm-cindy-plugin';
   const numeric = { intensity: [10, 100, 1], breathPeriodSec: [0.8, 6, 10], graceSeconds: [0, 30, 1] };
-  const options = { visualMode: ['vignette', 'fullscreen'], displayScope: ['follow-cindy', 'all-displays'] };
+  const options = {
+    visualMode: ['vignette', 'fullscreen'],
+    displayScope: ['follow-cindy', 'all-displays'],
+    taskScope: ['all-devices', 'local-only'],
+  };
 
   function normalizeConfig(input, now = Date.now()) {
     const source = input && typeof input === 'object' ? input : {};

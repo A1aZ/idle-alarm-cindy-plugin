@@ -2,7 +2,9 @@
 
 This plugin uses the `idle-alarm-cindy-plugin` ID. [Source and development guide](https://github.com/A1aZ/idle-alarm-cindy-plugin)
 
-Idle Alarm breathes red around the desktop edges when no local Cindy task is running. The overlay lets you continue clicking and typing normally.
+Idle Alarm breathes red around the desktop edges when Cindy has no running tasks in the selected scope. By default it checks this computer and recent tasks on online computers authorized for the same account, including tasks your teammates dispatched there. Select **This computer only** in plugin settings to limit the check to this computer.
+
+Remote discovery checks the latest page of tasks active within the past two hours, then keeps checking any running or waiting tasks it finds. Offline computers are skipped. The glow appears on the computer running the plugin and lets you continue clicking and typing normally.
 
 In the plugin settings, choose an edge glow or a full-screen tint, adjust brightness and breathing period, and set the idle delay. By default, tasks waiting for approval or an answer allow the alarm to fire. Switch on **Treat waiting as work** to keep the alarm off while any task waits for you.
 

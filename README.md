@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md) · [GitHub](https://github.com/A1aZ/idle-alarm-cindy-plugin)
 
-Idle Alarm adds a red breathing glow when Cindy has no running tasks on the current desktop. Choose an edge vignette or a full-screen tint, follow Cindy's display or use every display, and adjust the brightness and idle delay. The overlay lets clicks through and keeps keyboard focus in the current app. Plugin settings provide a five-second preview and a temporary snooze.
+Idle Alarm adds a red breathing glow when Cindy has no running tasks in the selected scope. It checks this computer and recent tasks on authorized online computers by default, including tasks dispatched by teammates. In plugin settings, you can limit checks to this computer, choose the glow style and displays, adjust brightness and delay, preview the glow, or snooze the alarm. The overlay lets clicks through and keeps keyboard focus in the current app.
 
 ## Watch the demo
 
@@ -18,7 +18,7 @@ Idle Alarm adds a red breathing glow when Cindy has no running tasks on the curr
 
 ## Permissions
 
-The plugin subscribes to local Cindy task state and uses the host's History and Control permissions to read task and activity status. A resident Node worker builds and manages the native overlay. The plugin does not declare network access, and the macOS overlay does not request Screen Recording permission.
+The plugin subscribes to Cindy task-state events and uses the host's History and Control permissions to check task status on this computer and authorized computers on the same account. A resident Node worker builds and manages the native overlay. The plugin does not declare network access, and the macOS overlay does not request Screen Recording permission.
 
 ## Development
 

@@ -14,6 +14,7 @@
     <section class="summary" aria-labelledby="status">
       <div class="headline"><span class="signal" aria-hidden="true"></span><strong id="status">Checking Cindy tasks…</strong></div>
       <p id="counts"></p>
+      <p id="remoteCounts" hidden></p>
       <p id="displays" hidden></p>
       <div id="diagnostics" hidden>
         <p id="error" role="status"></p>
@@ -51,6 +52,13 @@
     </section>
     <section aria-labelledby="behavior">
       <h2 id="behavior" data-text="behavior">When and where</h2>
+      <fieldset id="taskScope">
+        <legend data-text="taskScope">Computers to monitor</legend>
+        <div class="segments">
+          <label><input type="radio" name="taskScope" value="all-devices"><span data-text="all-devices">All online computers (including teammates’ tasks)</span></label>
+          <label><input type="radio" name="taskScope" value="local-only"><span data-text="local-only">This computer only</span></label>
+        </div>
+      </fieldset>
       <div class="slider">
         <div class="row"><label for="graceSeconds" data-text="graceSeconds">Idle delay</label><output for="graceSeconds" id="graceSecondsValue"></output></div>
         <input id="graceSeconds" type="range" min="0" max="30" step="1" aria-describedby="graceHelp">

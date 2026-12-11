@@ -19,6 +19,8 @@ test('schema 3 is pinned with only the intended resident capabilities', () => {
   assert.equal(manifest.schemaVersion, 3);
   assert.equal(manifest.minCindyVersion, '0.1.168');
   assert.equal(manifest.id, 'idle-alarm-cindy-plugin');
+  assert.equal(manifest.version, '0.1.1');
+  assert.ok(manifest.releaseNotes.trim());
   assert.equal(manifest.launch, 'resident');
   assert.deepEqual(manifest.subscribe, { topics: ['task-state'] });
   assert.deepEqual(manifest.agent, { hostTools: ['history', 'control'] });
@@ -26,6 +28,8 @@ test('schema 3 is pinned with only the intended resident capabilities', () => {
   assert.equal(manifest.showTaskPreferences, false);
   assert.ok(!('settingsHeight' in manifest));
   assert.deepEqual(manifest.tools.map(tool => tool.name), ['idle_alarm_status', 'idle_alarm_control']);
+  assert.deepEqual(manifest.tools[1].parameters.properties.taskScope.enum, ['all-devices', 'local-only']);
+  assert.ok(!manifest.tools[1].parameters.required.includes('taskScope'));
   assert.equal(JSON.parse(read(manifest.locales.en)).name, 'Idle Alarm');
   assert.equal(JSON.parse(read(manifest.locales['zh-CN'])).name, '摸鱼警报');
   for (const file of [manifest.node.entry, manifest.entry, manifest.settingsHtml, ...Object.values(manifest.readme)]) {
@@ -74,10 +78,16 @@ test('pinned source confirms task events, history guard, envelopes and worker bo
   assert.match(show('packages/plugin-protocol/src/manifest.ts'), /resident 时不能再声明 idleTimeoutSeconds/);
   const tools = 'packages/lizi-mcps/src/xdt-helper/';
   assert.match(show(tools + 'list_sessions.ts'), /category: 'history'/);
+  const devices = show(tools + '_history_devices.ts');
+  assert.match(devices, /\${deviceId}::\${id}/);
+  assert.match(devices, /return \{ \.\.\.result, \.\.\.device \}/);
+  assert.match(devices, /if \(args\.device === "all" && args\.cursor\)/);
   const runtime = show(tools + 'session_control.ts').split("name: 'get_session_runtime'")[1];
   for (const literal of ["category: 'control'", 'phase: runtime.phase', 'record_status: runtime.recordStatus']) {
     assert.ok(runtime.includes(literal), literal);
   }
+  assert.match(runtime, /normalized\.remote && !hasCallerContext\(deps\)/);
+  assert.match(show(tools + 'session_control.ts'), /ctx\.hostCaller\?\.kind === 'plugin'/);
   assert.match(show(tools + '_payload.ts'), /data: \{ \.\.\.data, hint \}/);
   assert.deepEqual(reconciler.listArgs, { device: 'local', time_field: 'activity', order: 'desc', limit: 100, include_deleted: false });
 });

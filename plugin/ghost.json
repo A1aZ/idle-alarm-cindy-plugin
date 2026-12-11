@@ -4,10 +4,10 @@
   "id": "idle-alarm-cindy-plugin",
   "name": "摸鱼警报",
   "description": "Cindy 没在干活时，自动在 Cindy 所在桌面边缘亮起红色呼吸警报",
-  "whenToUse": "查看摸鱼警报当前状态、开启或关闭空闲红光警报、临时静音（如演示或录屏时）、触发 5 秒测试闪烁，或调整红光显示模式与多屏范围时使用。",
+  "whenToUse": "查看摸鱼警报状态、开启或关闭红光警报、临时静音、测试闪烁，或调整任务统计范围、红光样式和显示器范围时使用。",
   "icon": "assets/icon.png",
-  "version": "0.1.0",
-  "releaseNotes": "首版支持在空闲时显示红色呼吸浮层，可在边缘晕影和全屏红光之间切换。浮层可跟随应用所在显示器，支持点击穿透、五秒预览、临时静音和双语明暗主题。",
+  "version": "0.1.1",
+  "releaseNotes": "默认统计同账号已授权在线电脑的近期任务，包括伙伴跨机派发的任务。新增仅统计本机选项，定期发现远端任务，补齐工作树准备、等待审批和等待回答状态的识别。",
   "locales": {
     "en": "locales/en.json",
     "zh-CN": "locales/zh-CN.json"
@@ -40,7 +40,7 @@
   "tools": [
     {
       "name": "idle_alarm_status",
-      "description": "查看摸鱼警报当前状态（是否闪烁、运行中与等待中任务数、静音倒计时、当前生效配置、目标显示器及覆盖层健康状态）。",
+      "description": "查看摸鱼警报当前状态、任务统计范围、本机与远端的运行和等待任务数、静音倒计时及浮层状态。",
       "parameters": {
         "type": "object",
         "properties": {},
@@ -49,7 +49,7 @@
     },
     {
       "name": "idle_alarm_control",
-      "description": "控制摸鱼警报：开启、关闭、临时静音指定分钟、提前恢复静音，或触发 5 秒测试闪烁（可选更新视觉模式、等待态判定或多屏模式）。",
+      "description": "开启、关闭、临时静音、恢复、重新对账或测试摸鱼警报，也可更新任务统计范围、红光样式、等待态判定和显示器范围。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -83,6 +83,11 @@
             "type": "string",
             "enum": ["follow-cindy", "all-displays"],
             "description": "可选：显示器锁定范围"
+          },
+          "taskScope": {
+            "type": "string",
+            "enum": ["all-devices", "local-only"],
+            "description": "可选：统计全部已授权在线电脑（含伙伴跨机任务），或仅统计本机"
           }
         },
         "required": ["action"],

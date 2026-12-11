@@ -62,7 +62,11 @@ test('preview countdown starts at the visibility acknowledgement after a slow la
   assert.equal(last.result.status.visible, true);
 });
 
-function harness(t, { list = async () => ({ ok: true, sessions: [], hasMore: false }) } = {}) {
+const emptyList = args => args.device === 'all'
+  ? { ok: true, groups: [] }
+  : { ok: true, sessions: [], hasMore: false };
+
+function harness(t, { list = async (_tool, args) => emptyList(args) } = {}) {
   const frames = [];
   let terminal;
   let visible = false;
@@ -86,6 +90,101 @@ function harness(t, { list = async () => ({ ok: true, sessions: [], hasMore: fal
     },
   };
 }
+
+test('the alarm stays dark for a remote provisioning task and scope changes update status and the overlay', async t => {
+  const origin = 200_000;
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: origin });
+  t.mock.method(performance, 'now', () => Date.now() - origin);
+  let disk = { schemaVersion: 1, graceSeconds: 0, waitingCountsAsIdle: false };
+  t.mock.method(globalThis, 'fetch', async (_url, { method, body }) => {
+    if (method !== 'PUT') return Response.json(disk);
+    disk = JSON.parse(body);
+    return new Response(null, { status: 204 });
+  });
+  let allowRemote;
+  let remotePhase = 'provisioning';
+  const device = harness(t, { list: async (tool, args) => {
+    if (tool === 'list_sessions' && args.device === 'all') {
+      return new Promise(resolve => {
+        allowRemote = () => resolve({ ok: true, groups: [{
+          deviceId: 'peer', ok: true, available: true, local: false, hasMore: false, nextCursor: null,
+          sessions: [{ id: 'peer::teammate-task', status: 'active' }],
+        }] });
+      });
+    }
+    if (tool === 'list_sessions') return emptyList(args);
+    return { ok: true, phase: remotePhase, record_status: 'active' };
+  } });
+  await settle();
+  let state = (await device.send()).result.status;
+  assert.equal(state.taskScope, 'all-devices');
+  assert.equal(state.reconcileUncertain, false);
+  assert.equal(state.remoteChecking, true);
+  assert.equal(state.overlayActive, false);
+  allowRemote();
+  await settle();
+  state = (await device.send()).result.status;
+  assert.deepEqual([state.localRunningCount, state.remoteRunningCount, state.remoteWaitingCount], [0, 1, 0]);
+  assert.equal(state.baseState, 'working');
+  assert.ok(!device.frames.some(([, params]) => params.active));
+
+  state = (await device.send({ action: 'enable', taskScope: 'local-only' })).result.status;
+  assert.equal(disk.taskScope, 'local-only');
+  assert.equal(state.taskScope, 'local-only');
+  assert.equal(state.remoteRunningCount, 0);
+  assert.equal(state.overlayActive, true);
+
+  remotePhase = 'waiting-permission';
+  t.mock.timers.tick(3000);
+  await device.send({ action: 'enable', taskScope: 'all-devices' });
+  allowRemote();
+  await settle();
+  state = (await device.send()).result.status;
+  assert.equal(state.remoteWaitingCount, 1);
+  assert.equal(state.overlayActive, false);
+  state = (await device.send({ action: 'enable', waitingCountsAsIdle: true })).result.status;
+  assert.equal(state.remoteWaitingCount, 1);
+  assert.equal(state.overlayActive, true);
+});
+
+test('remote polling pauses while snoozed or disabled and resumes when the snooze expires', async t => {
+  const origin = 200_000;
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: origin });
+  t.mock.method(performance, 'now', () => Date.now() - origin);
+  let disk = { graceSeconds: 30 };
+  t.mock.method(globalThis, 'fetch', async (_url, { method, body }) => {
+    if (method !== 'PUT') return Response.json(disk);
+    disk = JSON.parse(body);
+    return new Response(null, { status: 204 });
+  });
+  let remoteLists = 0;
+  const device = harness(t, { list: async (_tool, args) => {
+    if (args.device === 'all') remoteLists++;
+    return emptyList(args);
+  } });
+  await settle();
+  assert.equal(remoteLists, 1);
+  let state = (await device.send({ action: 'snooze', snoozeMinutes: 1 })).result.status;
+  assert.equal(state.remoteMonitoring, false);
+  t.mock.timers.tick(59_999);
+  await settle();
+  assert.equal(remoteLists, 1);
+  t.mock.timers.tick(1);
+  await settle();
+  assert.equal(remoteLists, 2);
+  state = (await device.send()).result.status;
+  assert.equal(state.remoteMonitoring, true);
+  assert.equal(state.baseState, 'alarming');
+  state = (await device.send({ action: 'disable' })).result.status;
+  assert.equal(state.remoteMonitoring, false);
+  t.mock.timers.tick(60_000);
+  await settle();
+  assert.equal(remoteLists, 2);
+  await device.send({ action: 'enable' });
+  await settle();
+  assert.equal(remoteLists, 3);
+  assert.equal((await device.send()).result.status.baseState, 'alarming');
+});
 
 test('initial KV HTTP, JSON and transport failures leave config unloaded and the overlay off', async t => {
   for (const [label, badRead] of [
@@ -121,7 +220,7 @@ test('initial KV HTTP, JSON and transport failures leave config unloaded and the
 
 test('initial list INTERNAL with zero grace cannot produce an idle alarm', async t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: 200_000 });
-  t.mock.method(globalThis, 'fetch', async () => Response.json({ graceSeconds: 0 }));
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ graceSeconds: 0, taskScope: 'local-only' }));
   let lists = 0;
   const device = harness(t, { list: async () => { lists++; return { ok: false, errorCode: 'INTERNAL' }; } });
   let result = await device.send();
@@ -171,7 +270,7 @@ function longHistory(t, { lastPage } = {}) {
   const origin = 300_000;
   t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: origin });
   t.mock.method(performance, 'now', () => Date.now() - origin);
-  t.mock.method(globalThis, 'fetch', async () => Response.json({ enabled: true, graceSeconds: 0 }));
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ enabled: true, graceSeconds: 0, taskScope: 'local-only' }));
   const calls = [];
   const device = harness(t, { list: async (tool, args) => {
     assert.equal(tool, 'list_sessions', 'Archived tasks must not be probed as active.');

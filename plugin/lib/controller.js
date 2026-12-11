@@ -7,7 +7,7 @@
   const { failure, Reconciler } = commonjs ? require('./reconciler.js') : globalThis.IdleAlarmReconcile;
 
   const actions = new Set(['enable', 'disable', 'snooze', 'resume', 'test', 'stop_test', 'reconcile']);
-  const presentationFields = ['visualMode', 'waitingCountsAsIdle', 'displayScope'];
+  const optionalPreferences = ['visualMode', 'waitingCountsAsIdle', 'displayScope', 'taskScope'];
 
   async function kv(method = 'GET', config) {
     const response = await fetch('/kv', {
@@ -61,12 +61,15 @@
         machine.configure(next, previous);
         configError = null;
         update(reqId);
+        if (next.taskScope !== previous.taskScope) reconciler.full().catch(() => {});
       },
     });
 
     function publicStatus() {
       const { nextAt, overlay: target, ...state } = status;
       return { ...state, configLoaded, reconcileUncertain: reconciler.uncertain,
+        taskScope: machine.config.taskScope, remoteMonitoring: reconciler.remoteEnabled,
+        remoteChecking: reconciler.remoteChecking, remoteDiscovery: reconciler.remoteDiscovery,
         overlayActive: target.active, ...overlay, overlayError, reconcileError, configError };
     }
 
@@ -118,9 +121,12 @@
 
     function update(reqId) {
       const old = status.overlay;
-      machine.booting = !configLoaded || reconciler.booting;
+      const now = Date.now();
+      const { taskScope, enabled, snoozeUntilMs } = machine.config;
+      reconciler.configure(taskScope, configLoaded && enabled && !(snoozeUntilMs > now));
+      machine.booting = !configLoaded || reconciler.booting || reconciler.remoteChecking;
       machine.uncertain = reconciler.uncertain;
-      status = machine.update(reconciler.sessions, Date.now());
+      status = machine.update(reconciler.sessions, now);
       clearTimeout(deadline);
       if (Number.isFinite(status.nextAt)) {
         deadline = setTimeout(update, Math.min(2_147_483_647, Math.max(1, status.nextAt - Date.now())));
@@ -191,7 +197,7 @@
 
     async function control(args, reqId) {
       if (!actions.has(args?.action)) throw failure('INVALID_ARGS', 'Unknown Idle Alarm action.');
-      const patches = presentationFields.filter(key => Object.hasOwn(args, key)).map(key => parsePatch({ [key]: args[key] }));
+      const patches = optionalPreferences.filter(key => Object.hasOwn(args, key)).map(key => parsePatch({ [key]: args[key] }));
       const { action } = args;
       const minutes = checkedInteger(args.snoozeMinutes, 1, 480, 30);
       const seconds = checkedInteger(args.testSeconds, 1, 30, 5);
@@ -201,8 +207,9 @@
       }
       if (action === 'resume') patches.push({ snoozeUntilMs: null });
       if (action !== 'reconcile' || patches.length) await requirePreferences();
+      else await preferenceAttempt;
       if (patches.length) await store.patchFields(patches);
-      if (action === 'reconcile') await reconciler.full();
+      if (action === 'reconcile') await Promise.all([reconciler.full(), reconciler.refreshRemote()]);
       if (action === 'test') {
         const version = ++testVersion;
         machine.beginTest();

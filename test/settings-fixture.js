@@ -13,9 +13,14 @@ if (location.pathname === '/settings/index.html') {
   let nodeState = { ok: true, overlayRunning: false, visible: false, lockedDisplays: [] };
   window.cindy = {
     onHostMessage(callback) { window.deliver = callback; },
-    host: { call: async (_, tool) => tool === 'list_sessions'
-      ? { ok: true, sessions: [{ id: 'test-task', status: 'active' }], hasMore: false }
-      : { ok: true, phase: 'running', record_status: 'active' } },
+    host: { call: async (_, tool, args) => {
+      if (tool !== 'list_sessions') return { ok: true, phase: 'running', record_status: 'active' };
+      if (args.device === 'all') return { ok: true, groups: [{
+        deviceId: 'peer', ok: true, available: true, local: false, hasMore: false, nextCursor: null,
+        sessions: [{ id: 'peer::remote-task', status: 'active' }],
+      }] };
+      return { ok: true, sessions: [{ id: 'test-task', status: 'active' }], hasMore: false };
+    } },
     node: { request: async ({ method, params }) => {
       if (method === 'overlay/sync') {
         nodeState = { ...nodeState, visible: params.active, overlayRunning: params.active };
@@ -47,9 +52,15 @@ if (location.pathname === '/settings/index.html') {
     await wait(() => element(first, 'status')?.textContent === 'Working', 'English working status');
     await wait(() => element(second, 'status')?.textContent === 'Working', 'second page status');
     verify(first.contentDocument.documentElement.lang === 'en', 'English language');
+    const scope = element(first, 'taskScope');
+    verify(scope.querySelector('[value="all-devices"]').checked, 'all online scope default');
+    verify(scope.querySelector('legend').textContent === 'Computers to monitor', 'English scope label');
+    verify(element(first, 'remoteCounts').textContent === 'Other computers · 1 running · 0 waiting', 'English remote counts');
     logic.contentWindow.deliver({ type: 'host-context-changed', ok: true, context: { uiLocale: 'zh-TW' } });
     await wait(() => element(first, 'status')?.textContent === '工作中', 'live Chinese language switch');
     verify(second.contentDocument.documentElement.lang === 'zh-CN', 'second page language switch');
+    verify(scope.querySelector('legend').textContent === '任务统计范围', 'Chinese scope label');
+    verify(element(first, 'remoteCounts').textContent === '其他电脑 · 运行中 1 · 等待操作 0', 'Chinese remote counts');
 
     const one = first.contentDocument.documentElement;
     const two = second.contentDocument.documentElement;
@@ -66,6 +77,9 @@ if (location.pathname === '/settings/index.html') {
     }, 'two edits merge in KV');
     await wait(() => element(first, 'waiting').checked &&
       element(second, 'visualMode').querySelector('[value="fullscreen"]').checked, 'pages receive merged settings');
+    scope.querySelector('[value="local-only"]').click();
+    await wait(async () => (await pref()).taskScope === 'local-only' && element(second, 'remoteCounts').hidden &&
+      element(second, 'taskScope').querySelector('[value="local-only"]').checked, 'local scope saves and updates both pages');
 
     element(first, 'preview').click();
     await wait(() => element(first, 'preview').textContent === '停止测试', 'preview button updates');

@@ -9,6 +9,10 @@
   });
   const LIST_INTERVAL = 3000;
   const PAGES_PER_BATCH = 6;
+  const REMOTE_INTERVAL = 25_000;
+  const REMOTE_WINDOW = 2 * 60 * 60 * 1000;
+  const REMOTE_PAGE_SIZE = 12;
+  const REMOTE_CONCURRENCY = 3;
   const taskEvent = 'did-task-state-changed';
   const gone = new Set(['NOT_FOUND', 'SESSION_NOT_FOUND', 'ARCHIVED', 'DELETED']);
   const invalidCursor = new Set(['INVALID_CURSOR', 'CURSOR_EXPIRED', 'INVALID_ARGS']);
@@ -35,6 +39,13 @@
     return typeof id === 'string' && id.length > 0 && !id.includes('::');
   }
 
+  function remoteDeviceId(id) {
+    if (typeof id !== 'string') return null;
+    const parts = id.split('::');
+    return parts.length === 2 && parts.every(part => part && part === part.trim()) && parts[0] !== 'local'
+      ? parts[0] : null;
+  }
+
   class Reconciler {
     constructor({ call, changed, report = () => {}, now = () => performance.now(),
       setTimer = (callback, delay) => setTimeout(callback, delay), clearTimer = timer => clearTimeout(timer) }) {
@@ -47,6 +58,10 @@
       this.uncertain = true;
       this.retryIndex = 0;
       this.nextListAt = this.dropUntil = this.retryAt = -Infinity;
+      this.taskScope = 'all-devices';
+      this.remoteEnabled = this.remoteChecking = false;
+      this.nextRemoteAt = -Infinity;
+      this.remoteDiscovery = null;
     }
 
     start() {
@@ -58,6 +73,8 @@
       this.disposed = true;
       this.clearTimer(this.scheduleTimer);
       this.clearTimer(this.sweepTimer);
+      this.clearTimer(this.remoteTimer);
+      this.cancelRemote();
       this.wakePage?.();
       this.pending?.reject(failure('RECONCILE_CANCELLED', 'Task reconciliation was closed.'));
       this.pending = null;
@@ -66,20 +83,26 @@
     scheduleSweep() {
       if (this.disposed) return;
       this.sweepTimer = this.setTimer(async () => {
-        if (!this.flight && !this.pending && this.sessions.size) await this.run(false).catch(() => {});
+        if (!this.flight && !this.pending && [...this.sessions.keys()].some(localId)) {
+          await this.run(false).catch(() => {});
+        }
         this.scheduleSweep();
       }, 60_000);
     }
 
     onEvent(msg) {
-      const { sessionId, state } = msg.data ?? {};
-      if (msg.type !== 'event' || msg.name !== taskEvent || !localId(sessionId) ||
+      const { sessionId: rawId, state } = msg.data ?? {};
+      const sessionId = typeof rawId === 'string' && rawId.startsWith('local::') ? rawId.slice(7) : rawId;
+      const remote = remoteDeviceId(rawId) !== null;
+      if (this.disposed || msg.type !== 'event' || msg.name !== taskEvent ||
+          !(localId(sessionId) || (remote && this.taskScope === 'all-devices')) ||
           !state || typeof state !== 'object') return false;
       if (Number.isSafeInteger(msg.seq)) {
         if (msg.seq <= this.hostSeq) return false;
         this.hostSeq = msg.seq;
       }
-      if (msg.dropped > 0) {
+      if (msg.dropped > 0 && remote) this.refreshRemote();
+      if (msg.dropped > 0 && !remote) {
         ++this.lossVersion;
         this.dropUntil = this.now() + LIST_INTERVAL;
         this.uncertain = true;
@@ -91,7 +114,8 @@
       if (final || (Object.hasOwn(state, 'activity') &&
           (activity === null || typeof activity?.phase === 'string'))) {
         const seq = ++this.liveSeq;
-        this.flight?.fence.set(sessionId, seq);
+        if (remote) this.remoteFlight?.fence.add(sessionId);
+        else this.flight?.fence.set(sessionId, seq);
         this.apply(sessionId, state.status, activity, state.changedAtMs ?? msg.ts, seq);
       }
       this.changed();
@@ -102,9 +126,128 @@
       const category = classify(status, activity);
       if (!category) this.sessions.delete(id);
       else this.sessions.set(id, {
-        category, phase: activity.phase, interactionKind: activity.interactionKind ?? null,
+        category, remote: remoteDeviceId(id) !== null,
+        phase: activity.phase, interactionKind: activity.interactionKind ?? null,
         updatedAtMs: updatedAtMs ?? Date.now(), liveEventSeq,
       });
+    }
+
+    configure(taskScope, enabled) {
+      if (taskScope === 'local-only' && taskScope !== this.taskScope) {
+        for (const [id, entry] of this.sessions) {
+          if (entry.remote) this.sessions.delete(id);
+        }
+        this.remoteDiscovery = null;
+      }
+      this.taskScope = taskScope;
+      const remoteEnabled = taskScope === 'all-devices' && enabled;
+      if (remoteEnabled === this.remoteEnabled) return;
+      this.remoteEnabled = this.remoteChecking = remoteEnabled;
+      if (remoteEnabled) {
+        this.refreshRemote();
+      } else {
+        this.clearTimer(this.remoteTimer);
+        this.cancelRemote();
+      }
+    }
+
+    cancelRemote() {
+      if (!this.remoteFlight) return;
+      this.remoteFlight.cancelled = true;
+      this.remoteFlight.wake?.();
+    }
+
+    refreshRemote() {
+      if (!this.remoteEnabled || this.disposed) return Promise.resolve();
+      if (this.remoteFlight) {
+        const flight = this.remoteFlight;
+        return flight.cancelled ? flight.promise.then(() => this.refreshRemote()) : flight.promise;
+      }
+      this.clearTimer(this.remoteTimer);
+      const flight = { fence: new Set(), cancelled: false };
+      this.remoteFlight = flight;
+      flight.promise = Promise.resolve().then(() => this.discoverRemote(flight)).finally(() => {
+        this.remoteFlight = null;
+        if (flight.cancelled) return;
+        this.remoteChecking = false;
+        this.remoteTimer = this.setTimer(() => this.refreshRemote(), REMOTE_INTERVAL);
+        this.changed();
+      });
+      return flight.promise;
+    }
+
+    async discoverRemote(flight) {
+      const delay = this.nextRemoteAt - this.now();
+      if (!flight.cancelled && delay > 0) {
+        await new Promise(resolve => {
+          const timer = this.setTimer(resolve, delay);
+          flight.wake = () => { this.clearTimer(timer); resolve(); };
+        });
+        flight.wake = null;
+      }
+      if (flight.cancelled) return;
+      this.nextRemoteAt = this.now() + LIST_INTERVAL;
+      const known = new Map();
+      const found = new Map();
+      for (const [id, entry] of this.sessions) {
+        if (!entry.remote) continue;
+        const deviceId = remoteDeviceId(id);
+        if (!known.has(deviceId)) known.set(deviceId, []);
+        known.get(deviceId).push(id);
+        found.set(id, null);
+      }
+      const summary = { checkedDevices: 0, unavailableDevices: 0, limitedDevices: 0, errorCode: null };
+      let groups = [];
+      try {
+        const result = await this.host('list_sessions', {
+          ...listArgs, device: 'all', limit: REMOTE_PAGE_SIZE,
+          from: new Date(Date.now() - REMOTE_WINDOW).toISOString(),
+        }, 15_000);
+        if (!Array.isArray(result.groups)) throw failure('HOST_RESPONSE_ERROR', 'Device groups were missing.');
+        groups = result.groups.filter(group => group?.local === false && localId(group.deviceId));
+      } catch (error) {
+        summary.errorCode = error.code ?? 'HOST_REQUEST_FAILED';
+      }
+      let next = 0;
+      await Promise.all(Array.from({ length: Math.min(REMOTE_CONCURRENCY, groups.length) }, async () => {
+        while (!flight.cancelled && next < groups.length) {
+          const group = groups[next++];
+          if (group.ok !== true || group.available !== true || !Array.isArray(group.sessions)) {
+            summary.unavailableDevices++;
+            continue;
+          }
+          if (group.hasMore) summary.limitedDevices++;
+          const checked = await this.probeRemoteDevice(flight, group, known.get(group.deviceId) ?? [], found);
+          if (checked) summary.checkedDevices++;
+          else summary.unavailableDevices++;
+        }
+      }));
+      if (flight.cancelled) return;
+      for (const [id, runtime] of found) {
+        if (!flight.fence.has(id)) this.applyRuntime(id, runtime);
+      }
+      this.remoteDiscovery = summary;
+    }
+
+    async probeRemoteDevice(flight, group, known, found) {
+      const ids = new Set(known);
+      for (const row of group.sessions.slice(0, REMOTE_PAGE_SIZE)) {
+        if (row?.status === 'active' && remoteDeviceId(row.id) === group.deviceId) ids.add(row.id);
+      }
+      for (const id of ids) {
+        if (flight.cancelled) return false;
+        if (flight.fence.has(id)) continue;
+        try {
+          found.set(id, await this.runtime(id));
+        } catch (error) {
+          // A single unreachable device must not consume a timeout for every session on it.
+          if (error.code === 'REMOTE_DEVICE_OFFLINE') {
+            for (const deviceSession of ids) found.set(deviceSession, null);
+          }
+          return false;
+        }
+      }
+      return true;
     }
 
     full() {
@@ -133,18 +276,34 @@
       this.run(true).then(resolve, reject);
     }
 
-    async host(tool, args) {
+    async host(tool, args, timeoutMs = 4500) {
       let timeout;
       try {
         return await Promise.race([
           Promise.resolve(this.call(tool, args)).then(unwrapHost),
           new Promise((_, reject) => {
-            timeout = this.setTimer(() => reject(failure('HOST_TIMEOUT', 'Task lookup timed out.')), 4500);
+            timeout = this.setTimer(() => reject(failure('HOST_TIMEOUT', 'Task lookup timed out.')), timeoutMs);
           }),
         ]);
       } finally {
         this.clearTimer(timeout);
       }
+    }
+
+    async runtime(id) {
+      try {
+        const runtime = await this.host('get_session_runtime', { session_id: id });
+        if (typeof runtime.phase !== 'string') throw failure('HOST_RESPONSE_ERROR', 'Task phase was missing.');
+        return runtime;
+      } catch (error) {
+        if (gone.has(error.code)) return null;
+        throw error;
+      }
+    }
+
+    applyRuntime(id, runtime) {
+      this.apply(id, runtime?.record_status, runtime ? { phase: runtime.phase } : null,
+        Date.parse(runtime?.last_activity_at) || Date.now());
     }
 
     current(flight) {
@@ -248,12 +407,9 @@
           const id = ids[next++];
           if (flight.fence.has(id)) continue;
           try {
-            const runtime = await this.host('get_session_runtime', { session_id: id });
-            if (typeof runtime.phase !== 'string') throw failure('HOST_RESPONSE_ERROR', 'Task phase was missing.');
-            found.set(id, runtime);
+            found.set(id, await this.runtime(id));
           } catch (error) {
-            if (gone.has(error.code)) found.set(id, null);
-            else issue ??= error;
+            issue ??= error;
           }
         }
       }));
@@ -281,7 +437,7 @@
       if (!this.current(flight)) throw failure('RECONCILE_SUPERSEDED', 'New task events require another reconciliation.');
       for (const [id, result] of found) {
         if (flight.fence.has(id)) continue;
-        this.apply(id, result?.record_status, result ? { phase: result.phase } : null, Date.parse(result?.last_activity_at) || Date.now());
+        this.applyRuntime(id, result);
       }
       if (listError) throw listError;
       if (issue) throw issue;
@@ -297,7 +453,7 @@
 
     run(full) {
       const flight = { full, loss: this.lossVersion, fence: new Map() };
-      const known = new Set(this.sessions.keys());
+      const known = new Set([...this.sessions.keys()].filter(localId));
       flight.promise = Promise.resolve().then(() => this.collect(flight, known)).catch(error => {
         if (this.current(flight)) {
           this.reportUncertainty(error);

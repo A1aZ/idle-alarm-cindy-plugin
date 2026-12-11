@@ -8,8 +8,9 @@
 
   function classify(status, activity) {
     if (terminal.has(status)) return null;
-    if (activity?.phase === 'running') return 'running';
-    if (activity?.phase === 'needs-interaction') return 'waiting';
+    const phase = activity?.phase;
+    if (phase === 'running' || phase === 'provisioning') return 'running';
+    if (phase === 'needs-interaction' || phase === 'waiting-permission' || phase === 'waiting-answer') return 'waiting';
     return null;
   }
 
@@ -39,18 +40,23 @@
     stopTest() { this.testUntil = null; }
 
     update(sessions, now) {
-      let runningCount = 0;
-      let waitingCount = 0;
+      const local = { running: 0, waiting: 0 };
+      const remote = { running: 0, waiting: 0 };
       for (const entry of sessions.values()) {
-        if (entry.category === 'running') runningCount++;
-        if (entry.category === 'waiting') waitingCount++;
+        const counts = entry.remote ? remote : local;
+        counts[entry.category]++;
       }
+      const runningCount = local.running + remote.running;
+      const waitingCount = local.waiting + remote.waiting;
       const { enabled, snoozeUntilMs, graceSeconds, waitingCountsAsIdle } = this.config;
       const busyCount = runningCount + (waitingCountsAsIdle ? 0 : waitingCount);
       const snoozed = snoozeUntilMs > now;
       const previous = this.baseState;
       let graceUntilMs = null;
       if (this.testUntil <= now) this.testUntil = null;
+      if (this.booting && enabled && !snoozed && (previous === 'disabled' || previous === 'snoozed')) {
+        this.skipGrace = true;
+      }
       if (this.booting || !enabled || snoozed || busyCount > 0 || this.uncertain) {
         this.idleSince = null;
         this.baseState = this.booting ? 'booting' : !enabled ? 'disabled' : snoozed ? 'snoozed'
@@ -65,7 +71,7 @@
         this.baseState = grace ? 'grace' : 'alarming';
         if (grace) graceUntilMs = deadline;
       }
-      this.skipGrace = false;
+      if (!this.booting) this.skipGrace = false;
 
       const isTesting = this.testUntil !== null;
       const active = isTesting || this.baseState === 'alarming';
@@ -75,6 +81,8 @@
       const { visualMode, intensity, breathPeriodSec, displayScope } = this.config;
       return {
         baseState: this.baseState, runningCount, waitingCount, busyCount,
+        localRunningCount: local.running, localWaitingCount: local.waiting,
+        remoteRunningCount: remote.running, remoteWaitingCount: remote.waiting,
         graceUntilMs, snoozeUntilMs: snoozed ? snoozeUntilMs : null,
         testPreviewUntilMs: isTesting && Number.isFinite(this.testUntil) ? this.testUntil : null, isTesting,
         nextAt: Math.min(graceUntilMs ?? Infinity, snoozed ? snoozeUntilMs : Infinity, this.testUntil ?? Infinity),

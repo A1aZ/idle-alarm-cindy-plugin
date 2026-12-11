@@ -4,7 +4,13 @@ The plugin package is the `plugin/` directory. It contains the Cindy manifest, l
 
 ## Task state and settings
 
-The controller combines Cindy task-state events with a startup reconciliation against the local task list and runtime status. It keeps the alarm off until preferences and task state are known. The state machine also handles an idle delay, optional treatment of waiting tasks as active work, snooze, and a time-limited preview. The settings page reads and updates the plugin's preferences through Cindy.
+The controller combines Cindy task-state events with a full local startup reconciliation and periodic checks of known local tasks. A local lookup failure or a gap in local events keeps the alarm off while local reconciliation recovers. Live events take precedence over snapshots already in flight. The state machine treats worktree provisioning as running and recognizes both permission and answer waits. The waiting preference, idle delay, snooze, and timed preview control when the overlay appears.
+
+The settings page and control tool share `taskScope`. Existing preferences without this field default to `all-devices`. Switching to `local-only` drops remote entries immediately and invalidates pending remote responses. When all-device monitoring starts or resumes, the alarm waits for the initial remote check. Local reconciliation runs independently.
+
+Remote discovery calls `list_sessions` with `device: 'all'` and reads each remote group separately. Each pass requests a single page of up to 12 records per device, ordered by activity over the last two hours. It probes newly discovered active tasks and still-known busy tasks, even when the latter age out of the list. A pass handles up to three remote devices concurrently, with one runtime request at a time per device. The next pass starts 25 seconds after the previous one finishes. Manual refresh shares the in-flight pass and a three-second minimum between discovery requests. Remote polling pauses during snooze and while the alarm is disabled.
+
+Unavailable or absent groups lose their cached running and waiting tasks, and a failed device runtime request ends probing for that device for the pass. Already verified results can still count after a transient runtime error. Confirmed offline responses clear the device. An aggregate failure clears stale remote entries and leaves the local result usable. Status includes local and remote counts and a remote coverage summary. First-page and time bounds can miss older or buried tasks that have not previously been seen.
 
 ## Native overlay
 

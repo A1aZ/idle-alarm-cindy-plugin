@@ -37,8 +37,11 @@ test('waiting is idle by default and changing that setting applies immediately',
 test('activity phases and record deletion/archival map without checking unrelated host fields', () => {
   for (const phase of ['completed', 'error', 'idle', 'future']) assert.equal(classify('active', { phase }), null);
   assert.equal(classify('active', null), null);
-  for (const status of ['archived', 'deleted']) assert.equal(classify(status, { phase: 'running' }), null);
-  assert.equal(classify('active', { phase: 'running' }), 'running');
+  for (const phase of ['running', 'provisioning', 'needs-interaction', 'waiting-permission', 'waiting-answer']) {
+    for (const status of ['archived', 'deleted']) assert.equal(classify(status, { phase }), null);
+  }
+  for (const phase of ['running', 'provisioning']) assert.equal(classify('active', { phase }), 'running');
+  for (const phase of ['waiting-permission', 'waiting-answer']) assert.equal(classify('active', { phase }), 'waiting');
   for (const kind of ['permission', 'ask_user_question', 'plan_review', 'plugin_setup', 'input_handoff', undefined]) {
     assert.equal(classify('active', { phase: 'needs-interaction', interactionKind: kind }), 'waiting');
   }
